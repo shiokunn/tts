@@ -1,0 +1,238 @@
+# Irodori TTS for Android（UI骨格 / スタブ版）
+
+Irodori-TTS v5（最終的には v5-Small-MF）を Android 上で動かすためのアプリの**骨格**です。
+推論エンジンはまだ接続しておらず、**生成音声は端末内蔵の TTS** で作られます。
+UI・参照音声の選択/録音・タグ入力・キャプション・履歴・モデルパックのダウンロード管理は
+本実装にそのまま使える形で入っています。
+
+- minSdk 29 / targetSdk 36 / compileSdk 37.1
+- Jetpack Compose + Material3、日本語 UI
+- ONNX Runtime Android は依存だけ追加済み（まだ未使用）
+- `largeHeap=true`
+- ライセンス: MIT（アプリ本体）。モデルは `Aratako/Irodori-TTS-v5-Small`（MIT）
+
+---
+
+## 今すぐできること
+
+| 機能 | 状態 |
+| --- | --- |
+| テキスト入力（複数行） | 動作 |
+| クイックタグ挿入（`[calm]` など） | 動作（カーソル位置に挿入） |
+| スコープタグ（`<whisper>…</whisper>`） | 動作（選択範囲を囲む / 空ならカーソルを内側に） |
+| 自由タグ入力ダイアログ | 動作 |
+| Voice Caption / Style Caption | 入力・保存は動作（音声には未反映） |
+| 参照音声：ファイル選択 | 動作（アプリ内にコピー） |
+| 参照音声：録音（最大120秒） | 動作（AAC / 48 kHz / mono） |
+| 参照音声：プレビュー再生・クリア | 動作 |
+| 生成（進捗・ステージ表示・キャンセル） | スタブとして動作 |
+| 生成結果の再生 / WAV保存 | 動作（`Music/IrodoriTTS/`） |
+| 履歴（最大100件、再生・保存・削除） | 動作 |
+| 設定（ステップ数・CFG・長さ倍率・シード） | 動作（保存される。まだ推論には未使用） |
+| モデルパックのダウンロード | 動作（URL未設定。再開・SHA-256・ZIP展開対応） |
+| 端末TTSフォールバック | 動作 |
+| **Irodori モデルによる推論** | **未実装（スタブ）** |
+
+> **重要:** このビルドの音声は Irodori モデルの声ではありません。
+> 端末の「テキスト読み上げ」の声を WAV に書き出しています。生成結果と履歴には「スタブ」と表示されます。
+
+---
+
+## 画面
+
+### 生成タブ
+- テキスト入力 + タグのクイック挿入 / 自由入力 / 書き方ヘルプ
+- Voice Caption（声質）と Style Caption（話し方）— どちらも任意、例をチップで入力
+- 参照音声（ボイスクローン用）
+  - ファイルを選択（`audio/*` を SAF で取得し、アプリ内へコピー）
+  - 録音（`RECORD_AUDIO`。120秒で自動停止）
+  - プレビュー再生 / クリア
+- 生成（スタブでは「テキスト正規化 → トークナイズ → 条件エンコード → 拡散 → デコード」を
+  模擬表示してから端末TTSで読み上げ）
+- 生成結果（再生 / WAV保存 / 注意書き）
+
+### 履歴タブ
+- 直近100件。本文・Voice/Style・参照音声名・エンジン・長さを表示
+- 再生 / WAV保存 / 1件削除 / すべて削除
+
+### 設定タブ
+- 推論エンジン: 自動 / スタブ固定 / 端末TTS固定
+- モデルパック: 配布元URL、SHA-256（任意）、進捗、キャンセル、削除、再確認
+- 生成パラメータ（仮）: ステップ数、CFG text/voice/style/tag、長さ倍率、シード
+- このアプリについて（モデル・ライセンス・倫理上の注意）
+
+---
+
+## APK の入手（GitHub Actions）
+
+1. このリポジトリを GitHub に push する（`main` / `release` への push、PR、または手動実行でビルド）
+2. Actions の `build-apk` を開く
+3. Artifacts から次のどちらかをダウンロード
+   - `irodori-tts-debug-apk` → `app-debug.apk`
+   - `irodori-tts-release-apk` → `app-release.apk`（debug キーで署名済み）
+4. zip を展開して APK を端末へ転送
+5. 端末側で「提供元不明のアプリ」を許可してインストール
+   - Android 8 以降: ファイルアプリ等で APK を開き、初回に「この提供元を許可」を選ぶ
+   - Play Protect の警告が出た場合は「インストールする」を選択（自己ビルドのため）
+6. 初回起動時にマイク許可を求められた場合、録音を使うときだけ許可すれば OK
+
+- debug APK はパッケージ名が `dev.irodori.tts.debug` です（release と共存可能）
+- ABI は `arm64-v8a` と `x86_64` のみ。32bit 端末ではインストールできません。
+- リリース（`v*` タグ）を push すると GitHub Release にも APK が添付されます。
+
+---
+
+## ビルド
+
+### GitHub Actions（推奨）
+`.github/workflows/build-apk.yml` が以下を行います。
+
+- JDK 21
+- Android SDK: `platforms;android-37.0`, `build-tools;36.0.0`
+- `./gradlew assembleDebug` と `assembleRelease`
+- APK を Artifacts にアップロード
+
+### ローカル
+必要なもの: JDK 21、Android SDK（`platforms;android-37.1` / `build-tools;37.0.0`）、`local.properties` の `sdk.dir`。
+
+```bash
+./gradlew assembleDebug
+# app/build/outputs/apk/debug/app-debug.apk
+```
+
+release ビルドは debug キーで署名されます。配布用に差し替える場合は
+`app/build.gradle.kts` の `signingConfig` を自分の keystore に変更してください。
+
+---
+
+## 使い方の目安
+
+1. テキストを入力（例: `こんにちは。[pause] 今日はいい天気ですね。`）
+2. 必要ならタグを挿入
+   - 角括弧タグ: その位置で話し方や非言語音を制御（`[calm, matter-of-fact]`、`[soft breathy giggle]`、`[pause]`）
+   - スコープタグ: 囲んだ範囲だけに適用（`<whisper>`, `<emphasis>`, `<soft>`, `<slow>`, `<fast>`, `<stress>`, `<forceful>`）
+3. Voice Caption（例: `落ち着いた低めの声の男性`）か参照音声の**どちらか**を指定
+4. Style Caption（例: `穏やかに、ゆっくりと話す`）を必要なら入力
+5. 「音声を生成」→ 完了後に再生 / WAV保存
+
+> 現状はスタブなので、タグ・キャプション・参照音声は音声に反映されません。
+> 端末TTSはタグを除去して読み上げます。
+
+### 保存先
+WAV は `Music/IrodoriTTS/` に保存されます（MediaStore 経由）。
+履歴の音声はアプリ内部（`files/out/`）、参照音声は `files/ref/` にあります。
+
+---
+
+## アーキテクチャ
+
+```
+app/src/main/java/dev/irodori/tts/
+├── IrodoriApp.kt              Application + AppContainer
+├── MainActivity.kt
+├── core/
+│   ├── AppContainer.kt        プロセス内シングルトン
+│   ├── SettingsRepository.kt  SharedPreferences + StateFlow（生成パラメータ、エンジン、パックURL）
+│   ├── ModelPackManager.kt    DL（Range再開 / SHA-256 / ZIP展開 / 進捗）
+│   ├── HistoryRepository.kt   history.json（最大100件）
+│   ├── AudioPlayer.kt         MediaPlayer ラッパ（アプリ全体で1つ）
+│   ├── AudioRecorder.kt       MediaRecorder（AAC 48kHz mono）
+│   ├── FileTools.kt           SAFコピー / 長さ・WAVヘッダ解析 / MediaStore保存
+│   └── UiMessageBus.kt        Snackbar 用のイベント
+├── engine/
+│   ├── TtsEngine.kt           インターフェース + リクエスト/結果の型
+│   ├── SystemTtsEngine.kt     端末TTS → WAV（フォールバック）
+│   ├── StubIrodoriEngine.kt   工程を模擬 → 端末TTSで音声
+│   └── EngineProvider.kt      設定とパック状態からエンジンを選択
+├── vm/                        Generation / History / Settings の ViewModel
+└── ui/                        Compose（生成 / 履歴 / 設定 / 共通部品 / タグ定義）
+```
+
+### エンジンの差し替えポイント（ONNX 実装時）
+
+1. `TtsEngine` を実装した `OnnxIrodoriEngine` を作る
+
+```kotlin
+class OnnxIrodoriEngine(context: Context, packRoot: File) : TtsEngine {
+    override val id = "irodori-v5-onnx"
+    override val label = "Irodori v5 (ONNX)"
+    override val isStub = false
+
+    override suspend fun isReady(): Boolean = /* manifest / セッション確認 */
+
+    override suspend fun synthesize(
+        request: SynthesisRequest,
+        onProgress: (Float, String) -> Unit,
+    ): SynthesisResult {
+        // request.text / voiceCaption / styleCaption / referenceAudio / params
+        // → 48 kHz mono WAV を files/out/ に書き出して返す
+    }
+}
+```
+
+2. `EngineProvider.resolveNow()` でパックが `Ready` のときに返す
+
+```kotlin
+EngineMode.AUTO -> if (packs.state.value is PackState.Ready) {
+    OnnxIrodoriEngine(context, (packs.state.value as PackState.Ready).root)
+} else system
+```
+
+3. 設定値は `AppSettings.toGenerationParams()` で `GenerationParams` に渡っています。
+   ステップ数・CFG・長さ倍率・シードの追加は `TtsEngine.kt` と `SettingsRepository.kt` に集約。
+
+`GenerationViewModel` は `Engines.resolve()` を呼ぶだけなので、画面側の変更は不要です。
+
+### モデルパック（提案フォーマット）
+
+設定タブで zip の URL を指定すると、`files/packs/content/` に展開され、
+`ready.json` が書かれた時点で「準備完了」になります（SHA-256 は任意）。
+
+```
+manifest.json                 # version, sample_rate, files + sha256
+tokenizer.bin / tokenizer.json # Unigram（BOS "<s>" を手動付与）
+text_encoder.onnx             # int8 想定
+caption_backbone.onnx         # int8 + voice_head.onnx / style_head.onnx (fp32)
+duration_body.onnx            # fp32 + duration_heads.onnx
+dit.onnx                      # int8 想定
+decoder.onnx                  # fp32（conv は量子化しない）
+speaker_encoder.onnx          # 任意（参照音声の話者埋め込み）
+dacvae_encode.onnx            # 任意（参照音声の latent 化）
+```
+
+v5 の仕様メモ: latent 25 fps、出力 48 kHz、hop 1920、最大 1500 フレーム（60秒）、
+テキスト語彙 102400 + 14 スコープタグ、CFG 既定 text/voice 3.0・style/speaker/tag 5.0。
+v5 フルは 40 ステップ + CFG が現実的でないため、端末では **v5-Small-MF（4ステップ / CFGなし）** を
+第一目標にしています（UI の既定ステップは 12。MF パックに合わせて 4 に変更可能）。
+
+`ModelPackManager` は単一ファイルのパック（`.onnx` 1個など）も扱えます。
+URL の既定値は空です。`core/ModelPackManager.kt` の `ModelPackDefaults.DEFAULT_URL` を
+書き換えるか、設定画面で入力してください。
+
+---
+
+## 既知の制限
+
+- **推論は未実装**。音声は端末TTS。Irodori の声・スタイル・参照音声は反映されません。
+- 参照音声はまだエンジンに渡していません（`SynthesisRequest.referenceAudio` に載せてあります）。
+- Voice Caption と参照音声の同時指定は v5 の仕様上できません（UI は両方入力を許しますが、
+  実装時にどちらを優先するか決める必要があります）。
+- 生成中にアプリを離れると停止することがあります（フォアグラウンドサービス未実装）。
+- モデルパックのダウンロードも画面を離れると止まる場合があります。
+- HTTP（非HTTPS）のURLは Android の既定で拒否されます。HTTPS を使ってください。
+- 履歴は100件で古いものから消えます。音声ファイルは履歴削除時に消えます。
+- release APK は debug キー署名です。ストア配布には使わないでください。
+- 32bit ABI は同梱していません。
+- 端末に日本語のTTS音声データが無い場合、生成はエラーになります（端末設定 › テキスト読み上げ）。
+
+---
+
+## 倫理・ライセンス
+
+- アプリコード: MIT（`LICENSE`）
+- モデル: [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)（MIT）
+- コーデック: `Aratako/Semantic-DACVAE-Japanese-32dim`
+
+声の複製（ボイスクローン）は、**本人の明確な同意がある音声のみ**に使用してください。
+生成した音声を公開する場合は、合成音声であることを明示してください。
+なりすまし、詐欺、誹謗中傷、本人の意図に反する利用は禁止です。

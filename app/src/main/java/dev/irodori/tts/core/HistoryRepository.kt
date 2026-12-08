@@ -1,0 +1,105 @@
+package dev.irodori.tts.core
+
+import android.content.Context
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class HistoryEntry(
+    val id: String,
+    val createdAt: Long,
+    val text: String,
+    val voiceCaption: String,
+    val styleCaption: String,
+    val referenceName: String?,
+    val engineLabel: String,
+    val durationMs: Long,
+    val audioPath: String,
+    val isStub: Boolean,
+)
+
+class HistoryRepository(private val context: Context) {
+
+    private val file = File(context.filesDir, "history.json")
+    private val _entries = MutableStateFlow(load())
+    val entries: StateFlow<List<HistoryEntry>> = _entries.asStateFlow()
+
+    private fun load(): List<HistoryEntry> {
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val array = JSONArray(file.readText())
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                HistoryEntry(
+                    id = item.optString("id"),
+                    createdAt = item.optLong("createdAt"),
+                    text = item.optString("text"),
+                    voiceCaption = item.optString("voiceCaption"),
+                    styleCaption = item.optString("styleCaption"),
+                    referenceName = item.optString("referenceName").takeIf { it.isNotBlank() },
+                    engineLabel = item.optString("engineLabel"),
+                    durationMs = item.optLong("durationMs"),
+                    audioPath = item.optString("audioPath"),
+                    isStub = item.optBoolean("isStub"),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun add(entry: HistoryEntry) = withContext(Dispatchers.IO) {
+        val all = listOf(entry) + _entries.value
+        val next = all.take(MAX_ENTRIES)
+        all.drop(MAX_ENTRIES).forEach { dropped ->
+            runCatching { File(dropped.audioPath).delete() }
+        }
+        persist(next)
+        _entries.value = next
+    }
+
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        val target = _entries.value.firstOrNull { it.id == id }
+        if (target != null) runCatching { File(target.audioPath).delete() }
+        val next = _entries.value.filterNot { it.id == id }
+        persist(next)
+        _entries.value = next
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        _entries.value.forEach { runCatching { File(it.audioPath).delete() } }
+        persist(emptyList())
+        _entries.value = emptyList()
+    }
+
+    private fun persist(entries: List<HistoryEntry>) {
+        val array = JSONArray()
+        entries.forEach { entry ->
+            array.put(
+                JSONObject().apply {
+                    put("id", entry.id)
+                    put("createdAt", entry.createdAt)
+                    put("text", entry.text)
+                    put("voiceCaption", entry.voiceCaption)
+                    put("styleCaption", entry.styleCaption)
+                    put("referenceName", entry.referenceName ?: "")
+                    put("engineLabel", entry.engineLabel)
+                    put("durationMs", entry.durationMs)
+                    put("audioPath", entry.audioPath)
+                    put("isStub", entry.isStub)
+                },
+            )
+        }
+        runCatching { file.writeText(array.toString()) }
+    }
+
+    fun newId(): String = UUID.randomUUID().toString()
+
+    private companion object {
+        const val MAX_ENTRIES = 100
+    }
+}
