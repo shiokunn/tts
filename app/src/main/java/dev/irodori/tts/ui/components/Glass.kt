@@ -128,11 +128,11 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     androidx.compose.material3.Text(
         text = text,
         modifier = modifier,
-        style = MaterialTheme.typography.labelSmall.copy(
-            letterSpacing = 0.16.sp,
+        style = MaterialTheme.typography.labelLarge.copy(
+            letterSpacing = 0.08.sp,
             fontWeight = FontWeight.Medium,
         ),
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -153,7 +153,7 @@ fun SectionTitle(
             if (subtitle != null) {
                 androidx.compose.material3.Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -342,7 +342,7 @@ fun GlassPill(
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(8.dp))
             .background(
                 if (accent) {
                     Brush.horizontalGradient(
@@ -357,7 +357,7 @@ fun GlassPill(
                     )
                 },
             )
-            .border(1.dp, glassBorder(), RoundedCornerShape(50))
+            .border(1.dp, glassBorder(), RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

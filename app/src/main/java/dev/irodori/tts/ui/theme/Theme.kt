@@ -42,6 +42,13 @@ private val IrodoriTypography: Typography = Typography().let { base ->
         headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
         titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
         titleMedium = base.titleMedium.copy(fontWeight = FontWeight.Medium),
+        bodySmall = base.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+        labelMedium = base.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+        labelSmall = base.labelSmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.4.sp,
+        ),
         labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold),
     )
 }

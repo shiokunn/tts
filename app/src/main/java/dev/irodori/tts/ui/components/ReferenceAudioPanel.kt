@@ -1,0 +1,220 @@
+package dev.irodori.tts.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.irodori.tts.vm.ReferenceAudio
+
+/**
+ * Horizontal-pager page for the optional reference clip used by voice cloning.
+ */
+@Composable
+fun ReferenceAudioPanel(
+    reference: ReferenceAudio?,
+    referencePlaying: Boolean,
+    isRecording: Boolean,
+    recordSeconds: Int,
+    onPickAudio: () -> Unit,
+    onRecord: () -> Unit,
+    onStopRecording: () -> Unit,
+    onTogglePreview: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "参照音声（ボイスクローン）",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "任意・最大120秒。声質を参照音声から決めます。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        when {
+            isRecording -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RecordingPulse()
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "録音中",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Text(
+                            text = formatReferenceClock(recordSeconds * 1000L),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    GlassButton(
+                        label = "録音停止",
+                        icon = Icons.Rounded.Stop,
+                        accent = true,
+                        onClick = onStopRecording,
+                    )
+                }
+                Text(
+                    text = "120秒に達すると自動で停止します。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            reference == null -> {
+                GlassButton(
+                    label = "音声ファイルを選択",
+                    icon = Icons.Rounded.FolderOpen,
+                    onClick = onPickAudio,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                GlassButton(
+                    label = "録音を開始",
+                    icon = Icons.Rounded.Mic,
+                    onClick = onRecord,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            else -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MiniWaveBadge(
+                        seed = reference.file.name.hashCode(),
+                        playing = referencePlaying,
+                        modifier = Modifier.size(46.dp),
+                    )
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = reference.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${formatReferenceClock(reference.durationMs)} ・ ${formatReferenceBytes(reference.sizeBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlassIconButton(
+                        icon = if (referencePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (referencePlaying) "プレビューを一時停止" else "プレビューを再生",
+                        onClick = onTogglePreview,
+                        active = referencePlaying,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    GlassIconButton(
+                        icon = Icons.Rounded.Clear,
+                        contentDescription = "参照音声をクリア",
+                        onClick = onClear,
+                    )
+                }
+                Text(
+                    text = "別の音声を使う場合は、クリアしてから選択または録音してください。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Text(
+            text = "参照音声はスタブではまだ使われません。ONNX接続時に参照音声エンコーダへ渡します。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun RecordingPulse() {
+    val transition = rememberInfiniteTransition(label = "recordingPulse")
+    val scale by transition.animateFloat(
+        initialValue = 0.7f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(760, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recordingPulseScale",
+    )
+    val alpha by transition.animateFloat(
+        initialValue = 0.5f,
+        targetValue = 0.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(760, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recordingPulseAlpha",
+    )
+    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .background(MaterialTheme.colorScheme.error, CircleShape),
+        )
+        Box(
+            Modifier
+                .size(9.dp)
+                .background(MaterialTheme.colorScheme.error, CircleShape),
+        )
+    }
+}
+
+private fun formatReferenceClock(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun formatReferenceBytes(bytes: Long): String = when {
+    bytes >= 1_048_576L -> "%.1f MB".format(bytes / 1_048_576f)
+    bytes >= 1_024L -> "%.0f KB".format(bytes / 1_024f)
+    else -> "$bytes B"
+}
