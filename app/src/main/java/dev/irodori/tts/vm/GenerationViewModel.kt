@@ -13,7 +13,9 @@ import dev.irodori.tts.core.AudioRecorder
 import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PackState
+import dev.irodori.tts.core.PlaybackItem
 import dev.irodori.tts.core.PlaybackState
+import dev.irodori.tts.core.toPlaybackQueue
 import dev.irodori.tts.engine.EngineStatus
 import dev.irodori.tts.engine.SynthesisRequest
 import java.io.File
@@ -41,6 +43,8 @@ data class ReferenceAudio(
 
 data class GenerationResultUi(
     val file: File,
+    val historyId: String,
+    val text: String,
     val engineLabel: String,
     val isStub: Boolean,
     val durationMs: Long,
@@ -206,7 +210,14 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playerToggleReference() {
         val reference = _ui.value.reference ?: return
-        player.toggle(reference.file, TAG_REFERENCE)
+        player.toggle(
+            PlaybackItem(
+                tag = TAG_REFERENCE,
+                file = reference.file,
+                title = "参照音声のプレビュー",
+                subtitle = reference.displayName,
+            ),
+        )
     }
 
     fun startRecording() {
@@ -298,6 +309,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                         stage = "完了",
                         result = GenerationResultUi(
                             file = result.file,
+                            historyId = entry.id,
+                            text = text,
                             engineLabel = result.engineLabel,
                             isStub = result.isStub,
                             durationMs = result.durationMs,
@@ -322,7 +335,13 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleResultPlayback() {
         val result = _ui.value.result ?: return
-        player.toggle(result.file, TAG_RESULT)
+        val item = PlaybackItem(
+            tag = result.historyId,
+            file = result.file,
+            title = result.text,
+            subtitle = result.engineLabel,
+        )
+        player.toggle(item, history.entries.value.toPlaybackQueue())
     }
 
     fun saveResult() {
@@ -348,6 +367,5 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val TAG_REFERENCE = "reference"
-        const val TAG_RESULT = "result"
     }
 }

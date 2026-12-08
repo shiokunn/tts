@@ -6,6 +6,7 @@ import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.EngineMode
 import dev.irodori.tts.core.PackState
+import dev.irodori.tts.core.ThemeMode
 import dev.irodori.tts.engine.EngineStatus
 import kotlinx.coroutines.flow.StateFlow
 
@@ -20,6 +21,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val engineStatus: StateFlow<EngineStatus> = container.engines.status
 
     fun setEngineMode(mode: EngineMode) = update { it.copy(engineMode = mode) }
+
+    fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }
 
     fun setSteps(value: Int) = update { it.copy(steps = value.coerceIn(4, 40)) }
 

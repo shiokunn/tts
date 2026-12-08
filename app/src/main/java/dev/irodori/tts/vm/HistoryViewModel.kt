@@ -7,6 +7,8 @@ import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PlaybackState
+import dev.irodori.tts.core.toPlaybackItem
+import dev.irodori.tts.core.toPlaybackQueue
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +26,11 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     val playback: StateFlow<PlaybackState> = player.state
 
     fun togglePlayback(entry: HistoryEntry) {
-        player.toggle(File(entry.audioPath), entry.id)
+        player.toggle(entry.toPlaybackItem(), entries.value.toPlaybackQueue())
     }
 
     fun delete(entry: HistoryEntry) {
+        if (player.state.value.tag == entry.id) player.stop()
         viewModelScope.launch {
             history.delete(entry.id)
             messages.show("履歴を1件削除しました")
@@ -35,6 +38,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearAll() {
+        player.stop()
         viewModelScope.launch {
             history.clear()
             messages.show("履歴をすべて削除しました")

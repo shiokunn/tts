@@ -1,4 +1,4 @@
-# Irodori TTS for Android（UI骨格 / スタブ版）
+# Irodori TTS for Android（Liquid Glass UI / スタブ版）
 
 Irodori-TTS v5（最終的には v5-Small-MF）を Android 上で動かすためのアプリの**骨格**です。
 推論エンジンはまだ接続しておらず、**生成音声は端末内蔵の TTS** で作られます。
@@ -6,7 +6,9 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 本実装にそのまま使える形で入っています。
 
 - minSdk 29 / targetSdk 36 / compileSdk 37.1
-- Jetpack Compose + Material3、日本語 UI
+- Jetpack Compose + Material3（Material 3 Expressive 風）、日本語 UI
+- Liquid Glass（Haze 1.3.0）・ミニプレイヤー・Now Playing・スワイプ操作
+- Material You（Android 12+）/ ライト / ダーク / AMOLED のテーマ切替
 - ONNX Runtime Android は依存だけ追加済み（まだ未使用）
 - `largeHeap=true`
 - ライセンス: MIT（アプリ本体）。モデルは `Aratako/Irodori-TTS-v5-Small`（MIT）
@@ -27,8 +29,10 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 | 参照音声：プレビュー再生・クリア | 動作 |
 | 生成（進捗・ステージ表示・キャンセル） | スタブとして動作 |
 | 生成結果の再生 / WAV保存 | 動作（`Music/IrodoriTTS/`） |
-| 履歴（最大100件、再生・保存・削除） | 動作 |
+| ミニプレイヤー / Now Playing | 動作（波形・シーク・前後移動・保存・削除） |
+| 履歴（最大100件、再生・保存・削除） | 動作（右スワイプ再生 / 左スワイプ保存・削除） |
 | 設定（ステップ数・CFG・長さ倍率・シード） | 動作（保存される。まだ推論には未使用） |
+| テーマ（システム / ライト / ダーク / AMOLED） | 動作（Android 12+ は Material You） |
 | モデルパックのダウンロード | 動作（URL未設定。再開・SHA-256・ZIP展開対応） |
 | 端末TTSフォールバック | 動作 |
 | **Irodori モデルによる推論** | **未実装（スタブ）** |
@@ -41,25 +45,63 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 ## 画面
 
 ### 生成タブ
-- テキスト入力 + タグのクイック挿入 / 自由入力 / 書き方ヘルプ
+- ガラスのテキスト入力（フォーカス時に縁が発光）＋文字数表示
+- タグのクイック挿入 / スコープタグ / 自由入力 / 書き方ヘルプ
 - Voice Caption（声質）と Style Caption（話し方）— どちらも任意、例をチップで入力
 - 参照音声（ボイスクローン用）
   - ファイルを選択（`audio/*` を SAF で取得し、アプリ内へコピー）
-  - 録音（`RECORD_AUDIO`。120秒で自動停止）
-  - プレビュー再生 / クリア
-- 生成（スタブでは「テキスト正規化 → トークナイズ → 条件エンコード → 拡散 → デコード」を
-  模擬表示してから端末TTSで読み上げ）
-- 生成結果（再生 / WAV保存 / 注意書き）
+  - 録音（`RECORD_AUDIO`。120秒で自動停止、赤いパルスとタイマー表示）
+  - 波形付きプレビュー再生 / クリア
+- 生成ボタンが「待機 → 生成中（3本バー + 円形進捗）→ 完了」にモーフィング
+- 工程ドット＆ラインのステッパー、生成中のキャンセル
+- 生成結果（波形・再生 / WAV保存 / 注意書き）
 
 ### 履歴タブ
-- 直近100件。本文・Voice/Style・参照音声名・エンジン・長さを表示
-- 再生 / WAV保存 / 1件削除 / すべて削除
+- 直近100件。本文・Voice/Style・参照音声名・エンジン・長さ・再生位置を表示
+- **右スワイプで再生、左スワイプで保存 / 削除**（削除は確認ダイアログ）
+- 再生中の行は波形が動き、細いプログレスバーを表示
+- 空のときはガラスの空状態 + 生成タブへのFAB
+
+### Now Playing（全画面プレイヤー）
+- 履歴IDから決まるグラデーション背景（波形からの色抽出は今後）
+- 大きな円形波形ビジュアライザー（再生中は回転・呼吸）
+- テキスト全文（スクロール可）、波打つシークバー
+- 前へ / 再生・一時停止 / 次へ、WAV保存、削除（確認付き）
+- 上から下へのスワイプ、または戻る操作で閉じる
+
+### ミニプレイヤー
+- 3タブの上に常駐。ガラス背景 + ブラー（Haze）
+- 先頭15文字 + 再生時間 + キュー位置
+- 再生/一時停止のアイコンがモーフィング
+- タップでNow Playingへ、右スワイプで次へ、左スワイプで前へ、下スワイプで閉じる
+- 下方向スクロールで隠れ、上方向スクロールで再表示
 
 ### 設定タブ
+- 外観: システム / ライト / ダーク / AMOLED（保存される）
 - 推論エンジン: 自動 / スタブ固定 / 端末TTS固定
 - モデルパック: 配布元URL、SHA-256（任意）、進捗、キャンセル、削除、再確認
 - 生成パラメータ（仮）: ステップ数、CFG text/voice/style/tag、長さ倍率、シード
 - このアプリについて（モデル・ライセンス・倫理上の注意）
+
+---
+
+## UI / テーマ
+
+- **Liquid Glass**: `GlassCard` / `GlassChip` / `GlassButton` / `GlassIconButton` /
+  カスタムスイッチ・スライダー。Haze 1.3.0 はミニプレイヤーとタブバーにだけ実ブラーを適用し、
+  通常のカードは半透明グラデーション + ハイライトで軽量化しています。
+- **ぼかしのフォールバック**: Haze は API 31 未満で自動的にスクリム表示になります
+  （minSdk 29 でもレイアウトは崩れません）。
+- **Material You**: API 31+ は壁紙由来の `dynamicLight/DarkColorScheme`。
+  それ未満は同梱のバイオレット + ミントの固定パレット。AMOLED は背景と主要サーフェスを `#000000` に固定。
+- **モーション**: タブスライド、チップの選択スケール + タッチ位置からの放射グロー、
+  生成ボタンのモーフィング、工程のパルス、Now Playing の円形波形と波シークバー。
+- **Edge-to-edge**: ステータス / ナビゲーションバーは透明。各画面は
+  `LargeTopAppBar` と `navigationBarsPadding` でインセットを処理し、
+  コンテンツはタブバーの下まで描画して Haze がすくえるようにしています。
+- アイコンは Material Icons Extended（Rounded / Outlined）。絵文字はアイコンに使いません。
+- 依存の都合: `androidx.compose.animation:animation` は BOM 管理（1.13.1）です
+  （指定の 1.7.0 は Compose 1.13.1 と不整合になるため、同じ API の新しい版を使用）。
 
 ---
 
@@ -88,7 +130,7 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 `.github/workflows/build-apk.yml` が以下を行います。
 
 - JDK 21
-- Android SDK: `platforms;android-37.0`, `build-tools;36.0.0`
+- Android SDK: `platforms;android-37.1`, `build-tools;37.0.0`
 - `./gradlew assembleDebug` と `assembleRelease`
 - APK を Artifacts にアップロード
 
@@ -144,9 +186,18 @@ app/src/main/java/dev/irodori/tts/
 │   ├── SystemTtsEngine.kt     端末TTS → WAV（フォールバック）
 │   ├── StubIrodoriEngine.kt   工程を模擬 → 端末TTSで音声
 │   └── EngineProvider.kt      設定とパック状態からエンジンを選択
-├── vm/                        Generation / History / Settings の ViewModel
-└── ui/                        Compose（生成 / 履歴 / 設定 / 共通部品 / タグ定義）
+├── vm/                        Generation / History / Settings / Player の ViewModel
+└── ui/
+    ├── AppRoot.kt             タブ・ミニプレイヤー・Now Playing・Snackbar
+    ├── screens/               生成 / 履歴 / 設定
+    ├── components/            Glass部品・波形・ステッパー・タブバー・プレイヤー
+    ├── theme/                 ThemeMode・動的カラー・AMOLED・DesignTokens
+    └── TagCatalog.kt          タグ定義
 ```
+
+`AudioPlayer` はキューと再生位置を持つ `StateFlow<PlaybackState>` を公開し、
+`PlayerViewModel` がミニプレイヤー / Now Playing の再生・シーク・前後移動・保存・削除を担当します。
+履歴由来の再生は履歴IDをタグにしているため、Now Playing から削除すると該当履歴も消えます。
 
 ### エンジンの差し替えポイント（ONNX 実装時）
 
@@ -224,6 +275,10 @@ URL の既定値は空です。`core/ModelPackManager.kt` の `ModelPackDefaults
 - release APK は debug キー署名です。ストア配布には使わないでください。
 - 32bit ABI は同梱していません。
 - 端末に日本語のTTS音声データが無い場合、生成はエラーになります（端末設定 › テキスト読み上げ）。
+- ガラスのブラーは API 31 未満ではスクリム表示になります（Haze の仕様）。
+- Now Playing の背景色は履歴IDから決まる疑似カラーで、実際の波形解析ではありません。
+- ミニプレイヤー / Now Playing はフォアグラウンドサービスではないため、プロセス終了で止まります。
+- Material Icons Extended を同梱するため APK サイズが大きめです。
 
 ---
 

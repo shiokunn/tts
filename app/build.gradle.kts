@@ -53,7 +53,12 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("androidx.compose.animation:animation")
+
+    // Liquid glass (blur + tint) for cards, bottom bar and mini player.
+    implementation("dev.chrisbanes.haze:haze:1.3.0")
+    implementation("dev.chrisbanes.haze:haze-materials:1.3.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")

@@ -6,6 +6,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class ThemeMode {
+    /** Follow the Android system light/dark setting. */
+    SYSTEM,
+
+    LIGHT,
+
+    DARK,
+
+    /** Dark with pure black surfaces (OLED friendly). */
+    AMOLED,
+}
+
 enum class EngineMode {
     /** Use the converted model pack when it is ready, otherwise the device TTS. */
     AUTO,
@@ -31,6 +43,7 @@ data class AppSettings(
     val seed: Int = 0,
     val randomSeed: Boolean = true,
     val engineMode: EngineMode = EngineMode.AUTO,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val packUrl: String = "",
     val packSha256: String = "",
 ) {
@@ -63,6 +76,9 @@ class SettingsRepository(context: Context) {
         engineMode = runCatching {
             EngineMode.valueOf(prefs.getString(KEY_ENGINE_MODE, EngineMode.AUTO.name)!!)
         }.getOrDefault(EngineMode.AUTO),
+        themeMode = runCatching {
+            ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)!!)
+        }.getOrDefault(ThemeMode.SYSTEM),
         packUrl = prefs.getString(KEY_PACK_URL, ModelPackDefaults.DEFAULT_URL).orEmpty(),
         packSha256 = prefs.getString(KEY_PACK_SHA, "").orEmpty(),
     )
@@ -85,6 +101,7 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_SEED, value.seed)
             .putBoolean(KEY_RANDOM_SEED, value.randomSeed)
             .putString(KEY_ENGINE_MODE, value.engineMode.name)
+            .putString(KEY_THEME_MODE, value.themeMode.name)
             .putString(KEY_PACK_URL, value.packUrl)
             .putString(KEY_PACK_SHA, value.packSha256)
             .apply()
@@ -100,6 +117,7 @@ class SettingsRepository(context: Context) {
         const val KEY_SEED = "seed"
         const val KEY_RANDOM_SEED = "random_seed"
         const val KEY_ENGINE_MODE = "engine_mode"
+        const val KEY_THEME_MODE = "theme_mode"
         const val KEY_PACK_URL = "pack_url"
         const val KEY_PACK_SHA = "pack_sha256"
     }

@@ -7,22 +7,28 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,220 +36,377 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.irodori.tts.core.EngineMode
 import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.PackState
-import dev.irodori.tts.ui.components.HintText
-import dev.irodori.tts.ui.components.ScreenHeader
-import dev.irodori.tts.ui.components.SectionCard
-import dev.irodori.tts.ui.components.StatusBadge
+import dev.irodori.tts.core.ThemeMode
+import dev.irodori.tts.ui.components.GlassButton
+import dev.irodori.tts.ui.components.GlassCard
+import dev.irodori.tts.ui.components.GlassChip
+import dev.irodori.tts.ui.components.GlassPill
+import dev.irodori.tts.ui.components.GlassSlider
+import dev.irodori.tts.ui.components.GlassSwitch
+import dev.irodori.tts.ui.components.GlassTextField
+import dev.irodori.tts.ui.components.SectionLabel
+import dev.irodori.tts.ui.components.SectionTitle
 import dev.irodori.tts.vm.SettingsViewModel
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(vm: SettingsViewModel = viewModel()) {
+fun SettingsScreen(
+    bottomContentPadding: Dp = 0.dp,
+    vm: SettingsViewModel = viewModel(),
+) {
     val settings by vm.state.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
     val engine by vm.engineStatus.collectAsStateWithLifecycle()
 
     var urlDraft by remember(settings.packUrl) { mutableStateOf(settings.packUrl) }
     var shaDraft by remember(settings.packSha256) { mutableStateOf(settings.packSha256) }
-    var seedDraft by remember(settings.seed, settings.randomSeed) {
+    var seedDraft by remember(settings.randomSeed) {
         mutableStateOf(settings.seed.toString())
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item { ScreenHeader("設定", "推論エンジン・モデルパック・生成パラメータ") }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
 
-        item {
-            SectionCard(
-                title = "推論エンジン",
-                trailing = { StatusBadge(text = "スタブ", accent = false) },
-            ) {
-                Text(engine.label, style = MaterialTheme.typography.titleSmall)
-                HintText(engine.detail)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EngineMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.engineMode == mode,
-                            onClick = { vm.setEngineMode(mode) },
-                            label = { Text(mode.label()) },
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Column {
+                        Text("設定", style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            text = "見た目 ・ エンジン ・ 生成パラメータ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.alpha(
+                                (1f - scrollBehavior.state.collapsedFraction * 1.4f).coerceIn(0f, 1f),
+                            ),
                         )
                     }
+                },
+                actions = {
+                    GlassPill(
+                        text = "v0.1.0",
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent,
+                ),
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, top = 2.dp, end = 16.dp, bottom = 30.dp + bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                GlassCard {
+                    SectionTitle(
+                        title = "外観",
+                        subtitle = "Material You と AMOLED を切り替えます",
+                    )
+                    SectionLabel("THEME")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            GlassChip(
+                                label = mode.label(),
+                                selected = settings.themeMode == mode,
+                                onClick = { vm.setThemeMode(mode) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (settings.themeMode == ThemeMode.AMOLED) {
+                            "AMOLED: 背景とサーフェスを純黒に固定します。"
+                        } else {
+                            "Android 12 以降は壁紙の Material You カラーを使います。"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                HintText(
-                    "ONNX Runtime Android は依存に含めてあります。TtsEngine を実装したクラスを " +
-                        "EngineProvider に接続すると、この画面の表示ごと本物に切り替わります。",
-                )
             }
-        }
 
-        item {
-            SectionCard(title = "モデルパック", subtitle = ModelPackDefaults.PACK_LABEL) {
-                OutlinedTextField(
-                    value = urlDraft,
-                    onValueChange = { urlDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("配布元URL") },
-                    placeholder = { Text("https://…/irodori-v5-pack.zip") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
-                OutlinedTextField(
-                    value = shaDraft,
-                    onValueChange = { shaDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("SHA-256（任意）") },
-                    placeholder = { Text("ダウンロード後に検証します") },
-                    singleLine = true,
-                )
+            item {
+                GlassCard {
+                    SectionTitle(
+                        title = "推論エンジン",
+                        subtitle = engine.label,
+                        trailing = {
+                            GlassPill(
+                                text = if (engine.isStub) "スタブ" else "Irodori",
+                                accent = !engine.isStub,
+                            )
+                        },
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        EngineMode.entries.forEach { mode ->
+                            GlassChip(
+                                label = mode.label(),
+                                selected = settings.engineMode == mode,
+                                onClick = { vm.setEngineMode(mode) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = engine.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "ONNX Runtime は依存に含まれています。TtsEngine 実装を " +
+                            "EngineProvider に接続すると本物の推論に切り替わります。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
-                PackStateView(pack)
+            item {
+                GlassCard {
+                    SectionTitle(
+                        title = "モデルパック",
+                        subtitle = ModelPackDefaults.PACK_LABEL,
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                    )
+                    GlassTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        placeholder = "https://…/irodori-v5-pack.zip",
+                        label = "配布元URL",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                    GlassTextField(
+                        value = shaDraft,
+                        onValueChange = { shaDraft = it },
+                        placeholder = "ダウンロード後に検証します",
+                        label = "SHA-256（任意）",
+                    )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PackStateView(pack)
+
                     val busy = pack is PackState.Downloading ||
                         pack is PackState.Verifying ||
                         pack is PackState.Extracting
                     if (busy) {
-                        OutlinedButton(onClick = vm::cancelDownload, modifier = Modifier.weight(1f)) {
-                            Text("キャンセル")
-                        }
+                        GlassButton(
+                            label = "キャンセル",
+                            onClick = vm::cancelDownload,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     } else {
-                        Button(
-                            onClick = {
-                                vm.setPackUrl(urlDraft)
-                                vm.setPackSha256(shaDraft)
-                                vm.downloadPack()
-                            },
-                            enabled = urlDraft.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                        ) { Text(if (pack is PackState.Ready) "再ダウンロード" else "ダウンロード") }
-                        OutlinedButton(onClick = vm::refreshPack) { Text("再確認") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassButton(
+                                label = if (pack is PackState.Ready) "再ダウンロード" else "ダウンロード",
+                                icon = Icons.Rounded.Download,
+                                accent = true,
+                                onClick = {
+                                    vm.setPackUrl(urlDraft)
+                                    vm.setPackSha256(shaDraft)
+                                    vm.downloadPack()
+                                },
+                                enabled = urlDraft.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassButton(
+                                label = "再確認",
+                                icon = Icons.Rounded.Refresh,
+                                onClick = vm::refreshPack,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
-                }
-                if (pack is PackState.Ready) {
-                    OutlinedButton(onClick = vm::deletePack, modifier = Modifier.fillMaxWidth()) {
-                        Text("パックを削除")
+                    if (pack is PackState.Ready) {
+                        GlassButton(
+                            label = "パックを削除",
+                            onClick = vm::deletePack,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                }
-                if (pack is PackState.Failed) {
-                    TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
-                }
-                HintText(
-                    "パックはまだ公開されていません。README の変換手順（Kaggle / GitHub Actions）で作成し、" +
-                        "zip のURLをここに貼ってください。",
-                )
-            }
-        }
-
-        item {
-            SectionCard(
-                title = "生成パラメータ（仮）",
-                trailing = {
-                    TextButton(onClick = vm::resetParameters) { Text("初期値") }
-                },
-            ) {
-                ParamSlider(
-                    title = "ステップ数",
-                    valueText = "${settings.steps}",
-                    value = settings.steps.toFloat(),
-                    range = 4f..40f,
-                    steps = 35,
-                    onValueChange = { vm.setSteps(it.roundToInt()) },
-                )
-                ParamSlider(
-                    title = "CFG: text",
-                    valueText = "%.1f".format(settings.cfgText),
-                    value = settings.cfgText,
-                    range = 0f..8f,
-                    steps = 15,
-                    onValueChange = vm::setCfgText,
-                )
-                ParamSlider(
-                    title = "CFG: voice",
-                    valueText = "%.1f".format(settings.cfgVoice),
-                    value = settings.cfgVoice,
-                    range = 0f..8f,
-                    steps = 15,
-                    onValueChange = vm::setCfgVoice,
-                )
-                ParamSlider(
-                    title = "CFG: style",
-                    valueText = "%.1f".format(settings.cfgStyle),
-                    value = settings.cfgStyle,
-                    range = 0f..8f,
-                    steps = 15,
-                    onValueChange = vm::setCfgStyle,
-                )
-                ParamSlider(
-                    title = "CFG: tag",
-                    valueText = "%.1f".format(settings.cfgTag),
-                    value = settings.cfgTag,
-                    range = 0f..8f,
-                    steps = 15,
-                    onValueChange = vm::setCfgTag,
-                )
-                ParamSlider(
-                    title = "長さ倍率（duration scale）",
-                    valueText = "%.2f".format(settings.durationScale),
-                    value = settings.durationScale,
-                    range = 0.5f..2f,
-                    steps = 29,
-                    onValueChange = vm::setDurationScale,
-                )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("シードをランダムにする", style = MaterialTheme.typography.bodyMedium)
-                        HintText("オフにすると同じシードで再現できます（実装時に有効化）")
+                    if (pack is PackState.Failed) {
+                        TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
                     }
-                    Switch(
-                        checked = settings.randomSeed,
-                        onCheckedChange = vm::setRandomSeed,
+                    Text(
+                        text = "パックはまだ公開されていません。README の変換手順で作成し、zip の URL を" +
+                            "ここに貼ってください。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (!settings.randomSeed) {
-                    OutlinedTextField(
-                        value = seedDraft,
-                        onValueChange = { input ->
-                            val digits = input.filter { it.isDigit() }.take(10)
-                            seedDraft = digits
-                            vm.setSeed(digits.toIntOrNull() ?: 0)
+            }
+
+            item {
+                GlassCard {
+                    SectionTitle(
+                        title = "生成パラメータ（仮）",
+                        subtitle = "スタブでは音声に反映されません",
+                        trailing = {
+                            TextButton(onClick = vm::resetParameters) { Text("初期値") }
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("シード値") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
+                    ParamSliderRow(
+                        title = "ステップ数",
+                        valueText = "${settings.steps}",
+                        value = settings.steps.toFloat(),
+                        range = 4f..40f,
+                        steps = 35,
+                        onValueChange = { vm.setSteps(it.roundToInt()) },
+                    )
+                    ParamSliderRow(
+                        title = "CFG: text",
+                        valueText = "%.1f".format(settings.cfgText),
+                        value = settings.cfgText,
+                        range = 0f..8f,
+                        steps = 15,
+                        onValueChange = vm::setCfgText,
+                    )
+                    ParamSliderRow(
+                        title = "CFG: voice",
+                        valueText = "%.1f".format(settings.cfgVoice),
+                        value = settings.cfgVoice,
+                        range = 0f..8f,
+                        steps = 15,
+                        onValueChange = vm::setCfgVoice,
+                    )
+                    ParamSliderRow(
+                        title = "CFG: style",
+                        valueText = "%.1f".format(settings.cfgStyle),
+                        value = settings.cfgStyle,
+                        range = 0f..8f,
+                        steps = 15,
+                        onValueChange = vm::setCfgStyle,
+                    )
+                    ParamSliderRow(
+                        title = "CFG: tag",
+                        valueText = "%.1f".format(settings.cfgTag),
+                        value = settings.cfgTag,
+                        range = 0f..8f,
+                        steps = 15,
+                        onValueChange = vm::setCfgTag,
+                    )
+                    ParamSliderRow(
+                        title = "長さ倍率（duration scale）",
+                        valueText = "%.2f".format(settings.durationScale),
+                        value = settings.durationScale,
+                        range = 0.5f..2f,
+                        steps = 29,
+                        onValueChange = vm::setDurationScale,
+                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "シードをランダムにする",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "オフにすると同じシードで再現できます",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        GlassSwitch(
+                            checked = settings.randomSeed,
+                            onCheckedChange = vm::setRandomSeed,
+                        )
+                    }
+                    if (!settings.randomSeed) {
+                        GlassTextField(
+                            value = seedDraft,
+                            onValueChange = { input ->
+                                val digits = input.filter { it.isDigit() }.take(10)
+                                seedDraft = digits
+                                vm.setSeed(digits.toIntOrNull() ?: 0)
+                            },
+                            label = "シード値",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                    }
                 }
             }
-        }
 
-        item {
-            SectionCard(title = "このアプリについて") {
-                Text("Irodori TTS for Android 0.1.0（UI骨格）", style = MaterialTheme.typography.bodyMedium)
-                HintText("モデル: Aratako/Irodori-TTS-v5-Small（MIT）/ v5-Small-MF 対応予定")
-                HintText("コーデック: Aratako/Semantic-DACVAE-Japanese-32dim（48 kHz, 25 fps latent）")
-                HintText(
-                    "このビルドの推論はスタブと端末TTSのみです。音声はIrodoriモデルで生成されません。",
-                )
-                HintText(
-                    "声の複製は本人の同意がある音声のみに使用してください。生成音声を公開する場合は" +
-                        "合成音声であることを明示してください。",
-                )
+            item {
+                GlassCard {
+                    SectionTitle(
+                        title = "このアプリについて",
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                    )
+                    Text(
+                        text = "Irodori TTS for Android 0.1.0（Liquid Glass UI / スタブ）",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "モデル: Aratako/Irodori-TTS-v5-Small（MIT）/ v5-Small-MF 対応予定",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "コーデック: Aratako/Semantic-DACVAE-Japanese-32dim（48 kHz, 25 fps latent）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "このビルドの推論はスタブと端末TTSのみです。音声はIrodoriモデルで生成されません。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "声の複製は本人の同意がある音声のみに使用してください。生成音声を公開する" +
+                            "場合は合成音声であることを明示してください。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 6.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Liquid Glass ・ Material 3 Expressive",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -252,10 +415,13 @@ fun SettingsScreen(vm: SettingsViewModel = viewModel()) {
 @Composable
 private fun PackStateView(pack: PackState) {
     when (pack) {
-        PackState.NotConfigured -> HintText("配布元URLが未設定です。")
-        PackState.Idle -> HintText("未ダウンロードです。")
+        PackState.NotConfigured -> PackHint("配布元URLが未設定です。")
+        PackState.Idle -> PackHint("未ダウンロードです。")
         is PackState.Downloading -> {
-            LinearProgressIndicator(progress = { pack.progress }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                progress = { pack.progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
             Text(
                 text = "${formatBytes(pack.downloaded)} / " +
                     (if (pack.total > 0) formatBytes(pack.total) else "不明") +
@@ -264,22 +430,29 @@ private fun PackStateView(pack: PackState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
         is PackState.Verifying -> {
-            LinearProgressIndicator(progress = { pack.progress }, modifier = Modifier.fillMaxWidth())
-            HintText("SHA-256 を検証しています…")
+            LinearProgressIndicator(
+                progress = { pack.progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            PackHint("SHA-256 を検証しています…")
         }
+
         is PackState.Extracting -> {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            HintText("ZIPを展開しています…（${pack.entries} ファイル）")
+            PackHint("ZIPを展開しています…（${pack.entries} ファイル）")
         }
+
         is PackState.Ready -> {
             Text(
                 text = "準備完了 ・ ${formatBytes(pack.sizeBytes)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.tertiary,
             )
-            HintText(pack.root.absolutePath)
+            PackHint(pack.root.absolutePath)
         }
+
         is PackState.Failed -> {
             Text(
                 text = "エラー: ${pack.message}",
@@ -291,7 +464,16 @@ private fun PackStateView(pack: PackState) {
 }
 
 @Composable
-private fun ParamSlider(
+private fun PackHint(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun ParamSliderRow(
     title: String,
     valueText: String,
     value: Float,
@@ -299,9 +481,13 @@ private fun ParamSlider(
     steps: Int,
     onValueChange: (Float) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
             Text(
                 text = valueText,
                 style = MaterialTheme.typography.labelMedium,
@@ -309,13 +495,21 @@ private fun ParamSlider(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Slider(
+        GlassSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
             steps = steps,
+            valueLabel = valueText,
         )
     }
+}
+
+private fun ThemeMode.label(): String = when (this) {
+    ThemeMode.SYSTEM -> "システム"
+    ThemeMode.LIGHT -> "ライト"
+    ThemeMode.DARK -> "ダーク"
+    ThemeMode.AMOLED -> "AMOLED"
 }
 
 private fun EngineMode.label(): String = when (this) {

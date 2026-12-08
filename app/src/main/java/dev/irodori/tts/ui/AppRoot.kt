@@ -1,40 +1,69 @@
 package dev.irodori.tts.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import dev.irodori.tts.IrodoriApp
+import dev.irodori.tts.ui.components.AnimatedBottomNav
+import dev.irodori.tts.ui.components.AtmosphericBackground
+import dev.irodori.tts.ui.components.MiniPlayer
+import dev.irodori.tts.ui.components.NowPlayingScreen
 import dev.irodori.tts.ui.screens.GenerateScreen
 import dev.irodori.tts.ui.screens.HistoryScreen
 import dev.irodori.tts.ui.screens.SettingsScreen
+import dev.irodori.tts.vm.PlayerViewModel
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun AppRoot() {
     val context = LocalContext.current
     val container = (context.applicationContext as IrodoriApp).container
     val snackbarHostState = remember { SnackbarHostState() }
+    val playerVm: PlayerViewModel = viewModel()
+    val hazeState = remember { HazeState() }
+
+    // AppRoot only needs to know whether something is loaded. Position ticks are read by the
+    // player surfaces themselves so the tab content is not recomposed every 200 ms.
+    val hasPlayback by remember(playerVm) {
+        playerVm.playback.map { it.item != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playerVm.playback.value.item != null)
 
     LaunchedEffect(container) {
         container.messages.events.collect { message ->
@@ -44,44 +73,155 @@ fun AppRoot() {
     }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var miniPlayerVisible by rememberSaveable { mutableStateOf(true) }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                NavigationBarItem(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-                    label = { Text("生成") },
+    LaunchedEffect(hasPlayback) {
+        if (!hasPlayback) showNowPlaying = false
+    }
+
+    BackHandler(enabled = showNowPlaying) {
+        showNowPlaying = false
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
-                NavigationBarItem(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
-                    label = { Text("履歴") },
-                )
-                NavigationBarItem(
-                    selected = tab == 2,
-                    onClick = { tab = 2 },
-                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                    label = { Text("設定") },
-                )
+            },
+            bottomBar = {
+                Column(Modifier.navigationBarsPadding()) {
+                    AnimatedVisibility(
+                        visible = hasPlayback && miniPlayerVisible,
+                        enter = slideInVertically { it / 2 } + fadeIn(tween(220)),
+                        exit = slideOutVertically { it / 2 } + fadeOut(tween(160)),
+                    ) {
+                        MiniPlayerHost(
+                            playerVm = playerVm,
+                            hazeState = hazeState,
+                            onExpand = { showNowPlaying = true },
+                        )
+                    }
+                    AnimatedBottomNav(
+                        selected = tab,
+                        onSelect = { selected ->
+                            if (selected == tab) {
+                                miniPlayerVisible = true
+                            } else {
+                                tab = selected
+                                miniPlayerVisible = true
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        hazeState = hazeState,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            val bottomInset = innerPadding.calculateBottomPadding()
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .hazeSource(hazeState),
+            ) {
+                AtmosphericBackground(Modifier.fillMaxSize())
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        val forward = targetState > initialState
+                        (
+                            slideInHorizontally(tween(320)) { if (forward) it / 10 else -it / 10 } +
+                                fadeIn(tween(260))
+                            ) togetherWith (
+                            slideOutHorizontally(tween(260)) { if (forward) -it / 10 else it / 10 } +
+                                fadeOut(tween(160))
+                            )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "tabContent",
+                ) { targetTab ->
+                    when (targetTab) {
+                        0 -> GenerateScreen(
+                            onOpenSettings = { tab = 2 },
+                            onMiniPlayerVisibilityChange = { miniPlayerVisible = it },
+                            bottomContentPadding = bottomInset,
+                        )
+
+                        1 -> HistoryScreen(
+                            onGoToGenerate = { tab = 0 },
+                            onMiniPlayerVisibilityChange = { miniPlayerVisible = it },
+                            bottomContentPadding = bottomInset,
+                        )
+
+                        else -> SettingsScreen(bottomContentPadding = bottomInset)
+                    }
+                }
             }
-        },
-    ) { innerPadding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+        }
+
+        AnimatedVisibility(
+            visible = showNowPlaying && hasPlayback,
+            enter = slideInVertically(tween(420)) { it } + fadeIn(tween(220)),
+            exit = slideOutVertically(tween(340)) { it } + fadeOut(tween(200)),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            when (tab) {
-                0 -> GenerateScreen(onOpenSettings = { tab = 2 })
-                1 -> HistoryScreen()
-                else -> SettingsScreen()
+            Box(Modifier.fillMaxSize()) {
+                NowPlayingHost(
+                    playerVm = playerVm,
+                    onClose = { showNowPlaying = false },
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                )
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerHost(
+    playerVm: PlayerViewModel,
+    hazeState: HazeState,
+    onExpand: () -> Unit,
+) {
+    val playback by playerVm.playback.collectAsStateWithLifecycle()
+    MiniPlayer(
+        state = playback,
+        onToggle = playerVm::toggle,
+        onExpand = onExpand,
+        onNext = playerVm::next,
+        onPrevious = playerVm::previous,
+        onDismiss = playerVm::dismiss,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        hazeState = hazeState,
+    )
+}
+
+@Composable
+private fun NowPlayingHost(
+    playerVm: PlayerViewModel,
+    onClose: () -> Unit,
+) {
+    val playback by playerVm.playback.collectAsStateWithLifecycle()
+    NowPlayingScreen(
+        state = playback,
+        onClose = onClose,
+        onToggle = playerVm::toggle,
+        onSeek = playerVm::seekTo,
+        onNext = playerVm::next,
+        onPrevious = playerVm::previous,
+        onSave = playerVm::saveCurrent,
+        onDelete = playerVm::deleteCurrent,
+    )
 }
