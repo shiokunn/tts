@@ -3,7 +3,7 @@
 Updated: 2026-12-09
 
 ## Todo
-- [ ] APK on-device verification: install/launch the CI APK, download the GGUF through the UI, generate, cancel, unload, background, rotation, RAM/heat, and AudioFocus
+- [ ] APK on-device verification: install/launch the CI APK, import the GGUF through the UI, generate, cancel, unload, background, rotation, RAM/heat, and AudioFocus
   - Status: blocked (no connected Android device/emulator; native inference was verified outside the APK)
   - Implementation: Phase 11 native engine and model manager complete
   - Verification: APK + UI path not run
@@ -59,6 +59,10 @@ Updated: 2026-12-09
   - Implementation: added the pinned `speech.cpp` / `ggml` submodules; CPU-only CMake target `irodori_speech`; JNI model load/synthesize/progress/audio/cancel/unload with thread-local errors and no C++ exception across JNI; Kotlin `SpeechCppIrodoriEngine`, `SpeechCppNative`, `AudioPcm` (WAV/MediaCodec reference decode + 16-bit WAV); `EngineMode.SPEECH_CPP` and AUTO selection; GGUF model manager (1.66 GB, Range resume, size/SHA-256, free-space check, single-file install); cancellation routed from the ViewModel; NDK/CMake/ABI Gradle config; CI submodules, pinned NDK/CMake, caches, `lib/arm64-v8a/libirodori_speech.so` check, failure logs; README/Settings license and source disclosure.
   - Verification: `:app:compileDebugKotlin` passed. Native library built and linked for aarch64 on the Termux host (Termux Clang); JNI `nativeVersion()` returned 0.15.0 and invalid-path load returned `SPEECH_ERROR_IO` with a useful message. The official GGUF (SHA-256 `b7e32a22…c6cda7`) loaded and synthesized: no-reference/no-caption 3.32 s in 28.6 s (4 steps/4 threads), Voice Caption succeeded (3.08 s audio), reference WAV through `speech_voice_add` succeeded (3.20 s audio), and `nativeCancel` returned `cancelled` after 1.36 s. WAV peak/RMS confirmed non-silent. Manual JVM tests: 14/14 passed (12 TagParser + 2 WAV/GGUF). CI run 48292400580 passed unit tests, debug/release APKs, and APK `.so` verification; CI run 48294534623 passed with the 16 KB page-size alignment (`-Wl,-z,max-page-size=16384`, LOAD segments `0x4000`); CI run 48300725540 passed the GGUF unload-on-pack-change fix. The release APK contains `lib/arm64-v8a/libirodori_speech.so` (5,239,952 bytes) as an AArch64 Android 29 ELF with static STL, only liblog/libm/libdl/libc dependencies, and all 9 JNI entry points. On-device UI is not verified.
   - Fixes found by real inference: `cfg_scale_speaker` must be omitted without a reference; it is now replaced by `cfg_scale_voice_caption` when a caption is present.
+
+- [x] Phase 12: v0.3.1 model import + box spacing
+  - Implementation: replaced the in-app URL download with file import (SAF picker -> copy with simultaneous SHA-256, GGUF magic check, published-quantization size/SHA-256 verification for F16/Q8_0/Q6_K/Q5_K/Q4_K, free-space check, `PackState.Importing` progress, cancel keeps an installed model). Harmonized box margins: `GlassCard` default padding 20dp/18dp, removed cramped per-card overrides (engine card, stepper, history cards), action bar 16dp/14dp, mini player 16dp/12dp, caption/reference panes 20dp/18dp, history list gap 14dp to match other screens.
+  - Verification: `:app:compileDebugKotlin` passed. Import runtime path (SAF -> copy -> verify -> ready -> generate) is not yet verified on a device.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.

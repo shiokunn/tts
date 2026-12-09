@@ -199,7 +199,7 @@ fun HistoryScreen(
                     end = 16.dp,
                     bottom = 30.dp + bottomContentPadding,
                 ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(entries, key = { it.id }) { entry ->
                     HistoryCard(
@@ -387,7 +387,6 @@ private fun HistoryCard(
             .fillMaxWidth()
             .clickable(onClickLabel = "再生", onClick = onPlay),
         strong = true,
-        padding = PaddingValues(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MiniWaveBadge(

@@ -1,6 +1,7 @@
 package dev.irodori.tts.vm
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.core.AppSettings
@@ -58,7 +59,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadPack() = packs.download()
 
-    fun cancelDownload() = packs.cancel()
+    fun importModel(uri: Uri) = packs.importGguf(uri)
+
+    fun cancelPack() = packs.cancel()
 
     fun deletePack() = packs.delete()
 

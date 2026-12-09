@@ -1,10 +1,14 @@
 package dev.irodori.tts.core
 
 import android.content.Context
+import android.net.Uri
 import android.os.StatFs
+import android.provider.OpenableColumns
 import android.os.SystemClock
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -31,6 +35,11 @@ sealed interface PackState {
         val progress: Float
             get() = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
     }
+    /** Copying a user-picked GGUF from device storage into the app (import flow). */
+    data class Importing(val copied: Long, val total: Long) : PackState {
+        val progress: Float
+            get() = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else 0f
+    }
     data class Verifying(val progress: Float) : PackState
     data class Extracting(val entries: Int) : PackState
     data class Ready(
@@ -44,11 +53,14 @@ sealed interface PackState {
 }
 
 /**
- * Downloads the Irodori-TTS v5 GGUF used by speech.cpp.
+ * Manages the Irodori-TTS v5 GGUF used by speech.cpp.
  *
- * A single `.gguf` is moved into `files/packs/content/`; ZIP packs are still supported
- * for compatibility with the earlier ONNX skeleton. Downloads are resumable through
- * HTTP Range, checked against the published SHA-256, and never bundled in the APK.
+ * The primary path is import: the user picks a `.gguf` file from device storage, it is
+ * copied into `files/packs/content/`, and its GGUF magic plus (for the published
+ * quantizations) SHA-256 are verified. The APK bundles no model.
+ *
+ * The older HTTP download / ZIP-pack path is kept only for compatibility with the
+ * earlier ONNX skeleton; the settings UI no longer downloads directly.
  */
 class ModelPackManager(
     private val context: Context,
@@ -136,6 +148,101 @@ class ModelPackManager(
             }
         }
     }
+
+    /**
+     * Imports a user-picked GGUF file. The stream is copied to the part file while its
+     * SHA-256 is computed in the same pass, then verified (GGUF magic always, published
+     * SHA-256 when the file name matches a known quantization) and installed.
+     */
+    fun importGguf(uri: Uri) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            try {
+                packsDir.mkdirs()
+                partFile.delete()
+                partUrlFile.delete()
+                val resolver = context.contentResolver
+                var displayName = "irodori-model.gguf"
+                var totalBytes = -1L
+                resolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        displayName = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: displayName
+                        totalBytes = cursor.getLong(1).takeIf { it > 0 } ?: -1L
+                    }
+                }
+                val fileName = sanitizeGgufName(displayName)
+                ensureFreeSpace(totalBytes)
+                val input = resolver.openInputStream(uri)
+                    ?: throw IllegalStateException("ファイルを開けませんでした")
+                val digest = MessageDigest.getInstance("SHA-256")
+                var copied = 0L
+                var lastTick = SystemClock.elapsedRealtime()
+                _state.value = PackState.Importing(0, totalBytes)
+                input.use { stream ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                            copied += read
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastTick >= 250) {
+                                lastTick = now
+                                _state.value = PackState.Importing(copied, totalBytes)
+                            }
+                        }
+                    }
+                }
+                _state.value = PackState.Importing(copied, totalBytes)
+                if (copied < 1024L) {
+                    throw IllegalStateException("ファイルが小さすぎます（${formatBytes(copied)}）")
+                }
+                if (!hasGgufMagic(partFile)) {
+                    throw IllegalStateException("GGUFファイルではありません（先頭マジックを確認できません）")
+                }
+                val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val known = ModelPackDefaults.knownFor(fileName)
+                if (known != null && !sha.equals(known.sha256, ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "SHA-256が一致しません（${known.fileName} と中身が異なります。破損したファイルの可能性があります）",
+                    )
+                }
+                _state.value = PackState.Verifying(1f)
+                install(partFile, fileName)
+            } catch (cancel: CancellationException) {
+                // Keep an already-installed model usable after a canceled import.
+                refresh()
+            } catch (t: Throwable) {
+                partFile.delete()
+                _state.value = PackState.Failed(t.message ?: "インポートに失敗しました")
+            }
+        }
+    }
+
+    private fun sanitizeGgufName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val safe = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (safe.isBlank() || !safe.endsWith(".gguf", ignoreCase = true)) {
+            "irodori-model.gguf"
+        } else {
+            safe
+        }
+    }
+
+    private fun hasGgufMagic(file: File): Boolean = runCatching {
+        FileInputStream(file).use { input ->
+            input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+        }
+    }.getOrDefault(false)
 
     fun cancel() {
         job?.cancel()
@@ -327,4 +434,32 @@ object ModelPackDefaults {
 
     fun expectedBytesFor(url: String): Long =
         if (url.trim() == DEFAULT_URL) EXPECTED_BYTES else 0L
+
+    /** A published Irodori-TTS v5 GGUF quantization (size + SHA-256 from the model repo). */
+    data class KnownGguf(val fileName: String, val sizeBytes: Long, val sha256: String)
+
+    val KNOWN_GGUFS: List<KnownGguf> = listOf(
+        KnownGguf(
+            "Irodori-TTS-1.3B-v5-F16.gguf", 2_747_820_800L,
+            "b24bd6f61a26f4e85e75b03581974c50c7fb933fd5397a311ffc23f3c4eada75",
+        ),
+        KnownGguf(
+            "Irodori-TTS-1.3B-v5-Q8_0.gguf", EXPECTED_BYTES, DEFAULT_SHA256,
+        ),
+        KnownGguf(
+            "Irodori-TTS-1.3B-v5-Q6_K.gguf", 1_394_951_520L,
+            "5136a9b51c62b455e46510eac08bd2678dd7d859d690c94a816e461a95482a74",
+        ),
+        KnownGguf(
+            "Irodori-TTS-1.3B-v5-Q5_K.gguf", 1_250_495_200L,
+            "69bda22a917dad8bae66084643f444329b1d4d67e5c28e3069efaf2f0cf407aa",
+        ),
+        KnownGguf(
+            "Irodori-TTS-1.3B-v5-Q4_K.gguf", 1_114_537_056L,
+            "aa211fe4f6da4f21fedf19099e4b468c06401aedf633d9c382dc88933c45e0f3",
+        ),
+    )
+
+    fun knownFor(fileName: String): KnownGguf? =
+        KNOWN_GGUFS.firstOrNull { it.fileName.equals(fileName.trim(), ignoreCase = true) }
 }

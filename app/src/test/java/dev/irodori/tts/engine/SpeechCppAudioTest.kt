@@ -5,6 +5,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,5 +46,16 @@ class SpeechCppAudioTest {
         )
         assertEquals(0L, ModelPackDefaults.expectedBytesFor("https://example.com/other.gguf"))
         assertTrue(ModelPackDefaults.DEFAULT_URL.endsWith(".gguf"))
+    }
+
+    @Test
+    fun knownGgufMetadataMatchesPublishedVariants() {
+        val q8 = ModelPackDefaults.knownFor("Irodori-TTS-1.3B-v5-Q8_0.gguf")
+        assertNotNull(q8)
+        assertEquals(ModelPackDefaults.DEFAULT_SHA256, q8?.sha256)
+        assertEquals(ModelPackDefaults.EXPECTED_BYTES, q8?.sizeBytes)
+        assertEquals(5, ModelPackDefaults.KNOWN_GGUFS.size)
+        assertNotNull(ModelPackDefaults.knownFor("irodori-tts-1.3b-v5-q4_k.GGUF"))
+        assertNull(ModelPackDefaults.knownFor("some-other-model.gguf"))
     }
 }

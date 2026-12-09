@@ -651,7 +651,7 @@ private fun GenerateActionBar(
     GlassCard(
         modifier = modifier.fillMaxWidth(),
         strong = true,
-        padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         if (ui.isGenerating) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -704,7 +704,7 @@ private fun EngineGlassCard(
     packReady: Boolean,
     onOpenSettings: () -> Unit,
 ) {
-    GlassCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+    GlassCard {
         Row(verticalAlignment = Alignment.Top) {
             Box(
                 modifier = Modifier

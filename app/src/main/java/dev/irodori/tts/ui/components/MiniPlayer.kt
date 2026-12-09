@@ -122,7 +122,7 @@ fun MiniPlayer(
                 indication = ripple(color = scheme.primary),
                 onClick = onExpand,
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {

@@ -1,7 +1,7 @@
 # Irodori TTS for Android（Liquid Glass UI / speech.cpp CPU版）
 
 Irodori-TTS v5-Small を **speech.cpp（CPU / Android ARM64）** で動かすための Android アプリです。
-GGUF モデルを初回にダウンロードし、端末内で推論します。GPU（Vulkan/CUDA/Metal）は使いません。
+GGUF モデルをファイルからインポートし、端末内で推論します。GPU（Vulkan/CUDA/Metal）は使いません。
 UI・参照音声の選択/録音・タグ入力・キャプション・履歴・モデル管理は既存の画面を維持しています。
 
 - minSdk 29 / targetSdk 36 / compileSdk 37.1
@@ -9,7 +9,7 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 - Liquid Glass（Haze 1.3.0）・ミニプレイヤー・Now Playing・グローバル/本文内タグ
 - Material You（Android 12+）/ ライト / ダーク / AMOLED のテーマ切替
 - speech.cpp 0.15.0 を git submodule で固定（ggml も固定）
-- モデルは APK に同梱せず、設定画面から 1.66 GB の GGUF を取得
+- モデルは APK に同梱せず、設定画面から端末内の GGUF ファイル（約1.1〜2.7 GB）をインポート
 - 既存の ONNX Runtime 依存とスタブ／端末TTSはフォールバックとして残置
 - `largeHeap=true`
 - ライセンス: アプリ本体 MIT、speech.cpp MIT、モデル MIT（詳細は「倫理・ライセンス」）
@@ -36,7 +36,7 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 | 履歴（最大100件、再生・保存・削除・復元） | 動作（行タップで再生 / ⋮ メニュー） |
 | 設定（ステップ数・CFG・長さ倍率・シード） | 動作（speech.cpp のリクエストへ反映） |
 | テーマ（システム / ライト / ダーク / AMOLED） | 動作（Android 12+ は Material You） |
-| モデル（GGUF）のダウンロード | 動作（Range再開・サイズ/SHA-256検証・空き容量確認） |
+| モデル（GGUF）のインポート | 動作（ファイル選択・コピー進捗・GGUFマジック/SHA-256検証・空き容量確認） |
 | 端末TTS / スタブへのフォールバック | 動作 |
 | **Irodori モデルによる推論** | **実装済み（CPU / ネイティブ検証済み）** |
 
@@ -94,7 +94,7 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 ### 設定タブ
 - 外観: システム / ライト / ダーク / AMOLED（保存される）
 - 推論エンジン: 自動 / speech.cpp固定 / スタブ固定 / 端末TTS固定
-- モデル（GGUF）: 配布元URL、SHA-256、進捗、キャンセル、削除、再確認
+- モデル（GGUF）: ファイル選択によるインポート、検証進捗、キャンセル、削除、再確認
 - 生成パラメータ: ステップ数、CFG text/voice/style/tag、長さ倍率、シード
 - このアプリについて（モデル・ライセンス・倫理上の注意）
 
@@ -187,7 +187,7 @@ release ビルドは debug キーで署名されます。配布用に差し替�
 5. 「音声を生成」→ 完了後に再生 / WAV保存
 
 > GGUF が未取得のときは端末TTS／スタブにフォールバックします。設定 › モデル（GGUF）から
-> 約1.66 GB を取得すると、自動で speech.cpp（CPU）に切り替わります。
+> GGUF ファイルをインポートすると、自動で speech.cpp（CPU）に切り替わります。
 
 ### 保存先
 WAV は `Music/IrodoriTTS/` に保存されます（MediaStore 経由）。
@@ -205,7 +205,7 @@ app/src/main/java/dev/irodori/tts/
 ├── core/
 │   ├── AppContainer.kt        プロセス内シングルトン
 │   ├── SettingsRepository.kt  SharedPreferences + StateFlow（生成パラメータ、エンジン、パックURL）
-│   ├── ModelPackManager.kt    GGUFのDL（Range再開 / SHA-256 / サイズ・空き容量 / 進捗）
+│   ├── ModelPackManager.kt    GGUFインポート（コピー / SHA-256 / サイズ・空き容量 / 進捗）
 │   ├── HistoryRepository.kt   history.json（最大100件、グローバルタグ/生成パラメータ）
 │   ├── TagParser.kt           グローバル/本文内タグの解析・削除・直列化
 │   ├── AudioPlayer.kt         MediaPlayer + AudioFocus ラッパ（アプリ全体で1つ）
@@ -245,8 +245,8 @@ app/src/main/cpp/
 `SpeechCppIrodoriEngine` は `TtsEngine` を実装し、`EngineProvider` から選択されます。
 UI 側はエンジンの違いを知りません。
 
-1. 設定 › モデル（GGUF）で約1.66 GB の `Irodori-TTS-1.3B-v5-Q8_0.gguf` を取得
-2. `ModelPackManager` が `files/packs/content/` に配置し、サイズと SHA-256 を検証
+1. 設定 › モデル（GGUF）で端末内の `Irodori-TTS-1.3B-v5-Q8_0.gguf` などを選択してインポート
+2. `ModelPackManager` がコピーしながら SHA-256 を計算し、GGUF マジックと公開ハッシュを検証して `files/packs/content/` に配置
 3. `GenerationViewModel` → `SpeechCppIrodoriEngine.synthesize()`
 4. 初回だけ `speech_model_load()`。以降はハンドルを再利用
 5. 参照音声があれば `AudioPcm` で 16-bit mono WAV に変換し、`speech_voice_add()`
@@ -294,11 +294,11 @@ JNI は `speech_model_load` / `speech_request_new` / `speech_request_set_*` /
 - サイズ: `1,658,369,632` bytes
 - SHA-256: `b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7`
 - ライセンス: MIT（モデルカードに従う）
-- APK には同梱しません。設定画面から HTTPS で取得します。
+- APK には同梱しません。アプリから直接ダウンロードせず、端末内のファイルをインポートします。
 
-`ModelPackManager` は `.gguf` を `files/packs/content/` に移動し、`ready.json` を書きます。
-途中ファイルは `files/packs/download.part` に残るため、再度ダウンロードすると Range で再開します。
-既定 URL ではサイズと SHA-256 を検証し、空き容量が不足する場合は開始前にエラーにします。
+`ModelPackManager` はインポートされた `.gguf` を `files/packs/content/` に配置し、`ready.json` を書きます。
+コピー中に SHA-256 を同時計算し、GGUF マジック（先頭4バイト）と、公開量子化（F16 / Q8_0 / Q6_K / Q5_K / Q4_K）についてはサイズ・SHA-256 を検証します。
+空き容量が不足する場合は開始前にエラーにします。未知の `.gguf` でもマジックが一致すれば取り込みます（モデルとして読み込めない場合は生成時にエラーになります）。
 ZIP パックの展開経路は旧 ONNX 資産との互換のために残しています。
 
 ## 既知の制限
@@ -315,8 +315,7 @@ ZIP パックの展開経路は旧 ONNX 資産との互換のために残して�
 - 参照音声は最大120秒に切り詰め、16-bit mono WAV に変換してから使います。
   参照音声と Voice Caption を同時に入力した場合は参照音声を優先します。
 - 生成中にアプリを離れると停止することがあります（フォアグラウンドサービス未実装）。
-- モデルのダウンロードも画面を離れると止まる場合があります。再開は可能です。
-- HTTP（非HTTPS）のURLは Android の既定で拒否されます。HTTPS を使ってください。
+- モデルのインポート（コピー）も、プロセスが終了すると中断します。再度選択し直してください。
 - 履歴は100件で古いものから消えます。音声ファイルは履歴削除時に消えます。
 - release APK は debug キー署名です。ストア配布には使わないでください。
 - 32bit ABI は同梱していません。`arm64-v8a` と `x86_64` のみです。

@@ -103,7 +103,7 @@ class EngineProvider(
         } else if (!nativeAvailable) {
             "ネイティブライブラリを読み込めません。APKの arm64-v8a ビルドを確認してください。"
         } else {
-            "設定 › モデル（GGUF）から取得してください。"
+            "設定 › モデル（GGUF）からインポートしてください。"
         }
         return when (mode) {
             EngineMode.SYSTEM -> EngineStatus(
@@ -139,13 +139,13 @@ class EngineProvider(
                 )
                 pack is PackState.Ready -> EngineStatus(
                     label = "Irodori v5 スタブ",
-                    detail = "旧パックにはGGUFがありません。設定 › モデル（GGUF）から取得してください。",
+                    detail = "旧パックにはGGUFがありません。設定 › モデル（GGUF）からインポートしてください。",
                     packReady = true,
                     isStub = true,
                 )
                 else -> EngineStatus(
                     label = "簡易読み上げ（端末TTS・モデル未準備）",
-                    detail = "設定 › モデル（GGUF）から取得すると speech.cpp に切り替わります。",
+                    detail = "設定 › モデル（GGUF）からインポートすると speech.cpp に切り替わります。",
                     packReady = false,
                     isStub = true,
                 )

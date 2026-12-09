@@ -101,7 +101,7 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(DesignTokens.CardCorner),
     strong: Boolean = false,
-    padding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+    padding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dark = LocalIsDarkTheme.current

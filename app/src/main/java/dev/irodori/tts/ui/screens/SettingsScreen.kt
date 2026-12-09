@@ -16,7 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
@@ -73,10 +75,14 @@ fun SettingsScreen(
     val pack by vm.packState.collectAsStateWithLifecycle()
     val engine by vm.engineStatus.collectAsStateWithLifecycle()
 
-    var urlDraft by remember(settings.packUrl) { mutableStateOf(settings.packUrl) }
-    var shaDraft by remember(settings.packSha256) { mutableStateOf(settings.packSha256) }
     var seedDraft by remember(settings.randomSeed) {
         mutableStateOf(settings.seed.toString())
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.importModel(uri)
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
@@ -107,7 +113,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v0.3.0",
+                        text = "v0.3.1",
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -203,49 +209,38 @@ fun SettingsScreen(
                         subtitle = ModelPackDefaults.PACK_LABEL,
                         trailing = {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = Icons.Rounded.FileUpload,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         },
                     )
-                    GlassTextField(
-                        value = urlDraft,
-                        onValueChange = { urlDraft = it },
-                        placeholder = "https://…/Irodori-TTS-1.3B-v5-Q8_0.gguf",
-                        label = "配布元URL",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    )
-                    GlassTextField(
-                        value = shaDraft,
-                        onValueChange = { shaDraft = it },
-                        placeholder = "ダウンロード後に検証します",
-                        label = "SHA-256",
+                    Text(
+                        text = "端末に保存済みのGGUFファイルを選んで取り込みます。" +
+                            "アプリから直接ダウンロードはしません。公開されている量子化（F16 / Q8_0 / Q6_K / Q5_K / Q4_K）は、サイズとSHA-256で検証します。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     PackStateView(pack)
 
-                    val busy = pack is PackState.Downloading ||
+                    val busy = pack is PackState.Importing ||
+                        pack is PackState.Downloading ||
                         pack is PackState.Verifying ||
                         pack is PackState.Extracting
                     if (busy) {
                         GlassButton(
                             label = "キャンセル",
-                            onClick = vm::cancelDownload,
+                            onClick = vm::cancelPack,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             GlassButton(
-                                label = if (pack is PackState.Ready) "再ダウンロード" else "ダウンロード",
-                                icon = Icons.Rounded.Download,
+                                label = if (pack is PackState.Ready) "モデルを入れ替え" else "GGUFをインポート",
+                                icon = Icons.Rounded.FileUpload,
                                 accent = true,
-                                onClick = {
-                                    vm.setPackUrl(urlDraft)
-                                    vm.setPackSha256(shaDraft)
-                                    vm.downloadPack()
-                                },
-                                enabled = urlDraft.isNotBlank(),
+                                onClick = { importLauncher.launch(arrayOf("*/*")) },
                                 modifier = Modifier.weight(1f),
                             )
                             GlassButton(
@@ -258,7 +253,7 @@ fun SettingsScreen(
                     }
                     if (pack is PackState.Ready) {
                         GlassButton(
-                            label = "パックを削除",
+                            label = "モデルを削除",
                             onClick = vm::deletePack,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -267,7 +262,7 @@ fun SettingsScreen(
                         TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
                     }
                     Text(
-                        text = "初回は約1.66 GB（Q8_0）をダウンロードします。APKには同梱しません。" +
+                        text = "初回は約1.66 GB（Q8_0）のファイルが必要です。APKには同梱しません。" +
                             "ライセンス: ${ModelPackDefaults.LICENSE}。声の複製は同意済みの音声だけに使ってください。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -278,8 +273,8 @@ fun SettingsScreen(
             item {
                 GlassCard {
                     SectionTitle(
-                        title = "生成パラメータ（仮）",
-                        subtitle = "スタブでは音声に反映されません",
+                        title = "生成パラメータ",
+                        subtitle = "speech.cpp の生成に渡されます",
                         trailing = {
                             TextButton(onClick = vm::resetParameters) { Text("初期値") }
                         },
@@ -378,7 +373,7 @@ fun SettingsScreen(
                         },
                     )
                     Text(
-                        text = "Irodori TTS for Android 0.3.0（Liquid Glass UI / speech.cpp CPU）",
+                        text = "Irodori TTS for Android 0.3.1（Liquid Glass UI / speech.cpp CPU）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
@@ -435,8 +430,21 @@ fun SettingsScreen(
 @Composable
 private fun PackStateView(pack: PackState) {
     when (pack) {
-        PackState.NotConfigured -> PackHint("配布元URLが未設定です。")
-        PackState.Idle -> PackHint("未ダウンロードです。")
+        PackState.NotConfigured -> PackHint("モデルが取り込まれていません。")
+        PackState.Idle -> PackHint("未インポートです。GGUFファイルを選んでください。")
+        is PackState.Importing -> {
+            LinearProgressIndicator(
+                progress = { pack.progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "インポート中: ${formatBytes(pack.copied)} / " +
+                    (if (pack.total > 0) formatBytes(pack.total) else "不明"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         is PackState.Downloading -> {
             LinearProgressIndicator(
                 progress = { pack.progress },

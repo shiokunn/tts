@@ -151,7 +151,7 @@ class SpeechCppIrodoriEngine(
             val already = synchronized(this) { handle }
             if (already != 0L) return@withLock already
             val model = modelFile()
-                ?: error("GGUFモデルがありません。設定 › モデルパックから取得してください。")
+                ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
             onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
             val loaded = withContext(Dispatchers.IO) {
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)

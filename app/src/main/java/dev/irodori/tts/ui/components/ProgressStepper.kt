@@ -60,7 +60,6 @@ fun ProgressStepper(
     val safeProgress = progress.coerceIn(0f, 1f)
     GlassCard(
         modifier = modifier,
-        padding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("PIPELINE")
