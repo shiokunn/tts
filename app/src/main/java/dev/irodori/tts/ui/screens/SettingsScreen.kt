@@ -107,7 +107,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v0.2.0",
+                        text = "v0.2.1",
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -378,7 +378,7 @@ fun SettingsScreen(
                         },
                     )
                     Text(
-                        text = "Irodori TTS for Android 0.2.0（Liquid Glass UI / スタブ）",
+                        text = "Irodori TTS for Android 0.2.1（Liquid Glass UI / スタブ）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(

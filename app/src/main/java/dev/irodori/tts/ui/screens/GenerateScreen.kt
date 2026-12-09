@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +49,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +107,7 @@ fun GenerateScreen(
     onOpenSettings: () -> Unit,
     onBottomUiVisibilityChange: (Boolean) -> Unit = {},
     bottomContentPadding: Dp = 0.dp,
+    imeVisible: Boolean = false,
     vm: GenerationViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -117,8 +120,10 @@ fun GenerateScreen(
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val inlineTags = remember(ui.text.text) { TagParser.parse(ui.text.text) }
+    var actionBarHeightPx by remember { mutableIntStateOf(0) }
+    val actionBarHeight = with(LocalDensity.current) { actionBarHeightPx.toDp() }
+    val actionBarBottomPadding = if (imeVisible) 10.dp else bottomContentPadding + 10.dp
 
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
     var showTagHelp by rememberSaveable { mutableStateOf(false) }
@@ -189,11 +194,9 @@ fun GenerateScreen(
                     start = 16.dp,
                     top = 2.dp,
                     end = 16.dp,
-                    bottom = if (imeVisible) {
-                        176.dp
-                    } else {
-                        30.dp + bottomContentPadding + 156.dp
-                    },
+                    // Reserve the measured action-bar height instead of a fixed guess.
+                    // This keeps the last item reachable for large fonts and small screens.
+                    bottom = actionBarBottomPadding + actionBarHeight + 20.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -238,18 +241,27 @@ fun GenerateScreen(
 
                         if (inlineTags.isNotEmpty()) {
                             SectionLabel("本文内タグ")
+                            val occurrenceCounts = inlineTags.groupingBy { it.raw }.eachCount()
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                inlineTags.forEach { tag ->
-                                    GlassChip(
-                                        label = if (tag.scoped) "<${tag.label}>" else "[${tag.label}]",
-                                        selected = true,
-                                        onClick = {},
-                                        onRemove = { vm.removeInlineTag(tag) },
-                                        removeContentDescription = "本文内タグを削除",
-                                    )
+                                inlineTags.forEachIndexed { index, tag ->
+                                    val occurrence = inlineTags.take(index + 1).count { it.raw == tag.raw }
+                                    val hasDuplicate = (occurrenceCounts[tag.raw] ?: 1) > 1
+                                    key(tag.start, tag.end) {
+                                        GlassChip(
+                                            label = if (tag.scoped) "<${tag.label}>" else "[${tag.label}]",
+                                            selected = true,
+                                            onClick = {},
+                                            onRemove = { vm.removeInlineTag(tag) },
+                                            removeContentDescription = if (hasDuplicate) {
+                                                "本文内タグ ${tag.raw}（${occurrence}番目）を削除"
+                                            } else {
+                                                "本文内タグ ${tag.raw} を削除"
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -506,7 +518,8 @@ fun GenerateScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = if (imeVisible) 10.dp else bottomContentPadding + 10.dp),
+                    .padding(bottom = actionBarBottomPadding)
+                    .onSizeChanged { actionBarHeightPx = it.height },
             )
         }
     }

@@ -107,6 +107,9 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            // Opaque base keeps the tab/history content from bleeding through the
+            // translucent accent gradient while Now Playing is open.
+            .background(scheme.background)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(

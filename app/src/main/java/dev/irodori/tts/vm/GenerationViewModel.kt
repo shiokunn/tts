@@ -173,15 +173,21 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     fun removeInlineTag(tag: InlineTag) {
         if (!canEditInlineText()) return
         val current = _ui.value.text
-        val next = TagParser.remove(current.text, tag)
+        // Two identically-labelled chips can be tapped in quick succession before the
+        // row recomposes. Resolve the occurrence against the current text so a stale
+        // range can never remove a neighbouring tag.
+        val currentTag = TagParser.parse(current.text).firstOrNull {
+            it.start == tag.start && it.end == tag.end && it.raw == tag.raw && it.scoped == tag.scoped
+        } ?: return
+        val next = TagParser.remove(current.text, currentTag)
         if (next == current.text) return
         val removed = current.text.length - next.length
         val start = current.selection.start
         val end = current.selection.end
         fun adjusted(position: Int): Int = when {
-            tag.end <= position -> (position - removed).coerceIn(0, next.length)
-            tag.start >= position -> position.coerceIn(0, next.length)
-            else -> tag.start.coerceIn(0, next.length)
+            currentTag.end <= position -> (position - removed).coerceIn(0, next.length)
+            currentTag.start >= position -> position.coerceIn(0, next.length)
+            else -> currentTag.start.coerceIn(0, next.length)
         }
         val newStart = adjusted(min(start, end))
         val newEnd = adjusted(max(start, end))

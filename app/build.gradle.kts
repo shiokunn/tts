@@ -12,8 +12,8 @@ android {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
 
         // ONNX Runtime Android ships arm64-v8a / x86_64. Restricting to 64-bit keeps the
         // APK small while covering real devices and emulators.

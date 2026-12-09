@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -82,7 +84,11 @@ fun AppRoot() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var bottomUiVisible by remember { mutableStateOf(true) }
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val navigationBarBottom = with(density) {
+        WindowInsets.navigationBars.getBottom(this).toDp()
+    }
 
     LaunchedEffect(hasPlayback) {
         if (!hasPlayback) showNowPlaying = false
@@ -93,13 +99,28 @@ fun AppRoot() {
         if (!imeVisible) bottomUiVisible = true
     }
 
-    BackHandler(enabled = showNowPlaying) {
+    val closeNowPlaying = {
+        bottomUiVisible = true
         showNowPlaying = false
+    }
+
+    BackHandler(enabled = showNowPlaying) {
+        closeNowPlaying()
     }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                // While Now Playing is open, the tab UI is obscured and must not be
+                // reachable through touch exploration or TalkBack either.
+                .then(
+                    if (showNowPlaying) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier
+                    },
+                ),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
@@ -152,7 +173,14 @@ fun AppRoot() {
                 }
             },
         ) { innerPadding ->
-            val bottomInset = innerPadding.calculateBottomPadding()
+            // The bottom bar owns the navigation-bar inset while it is visible. If it is
+            // temporarily hidden (for example during an IME transition), keep the same
+            // safe area so the last list item never sits under the system navigation bar.
+            val bottomInset = if (imeVisible) {
+                0.dp
+            } else {
+                maxOf(innerPadding.calculateBottomPadding(), navigationBarBottom)
+            }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -180,6 +208,7 @@ fun AppRoot() {
                             onOpenSettings = { tab = 2 },
                             onBottomUiVisibilityChange = { bottomUiVisible = it },
                             bottomContentPadding = bottomInset,
+                            imeVisible = imeVisible,
                             vm = generationVm,
                         )
 
@@ -229,10 +258,7 @@ fun AppRoot() {
                 )
                 NowPlayingHost(
                     playerVm = playerVm,
-                    onClose = {
-                        bottomUiVisible = true
-                        showNowPlaying = false
-                    },
+                    onClose = closeNowPlaying,
                 )
                 SnackbarHost(
                     hostState = snackbarHostState,
