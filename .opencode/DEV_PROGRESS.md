@@ -76,6 +76,10 @@ Updated: 2026-12-09
   - Implementation: caption pager panels now wrap their content height (`fillMaxWidth` + internal scroll fallback) instead of filling the 520dp cap, so the tab card no longer shows a large empty area below the example chips. Added a non-consuming tap detector at the AppRoot level: while the bottom tabs are hidden by scrolling, a quick tap in the lower 30% of the screen reveals them and floats a guide snackbar ("下のタブを表示しました。下部をタップすると再表示できます"). Real scrolls exceed touch slop and do not trigger it; buttons underneath still work.
   - Verification: `:app:compileDebugKotlin` passed. On-device panel height and tap reveal are not yet verified.
 
+- [x] Phase 16: v0.4.2 remove the tap-to-reveal guide message
+  - Implementation: tapping the lower screen while the bottom tabs are hidden now only reveals the tabs. The guide snackbar was removed because it overlapped the fixed generate button and forced a second tap.
+  - Verification: `:app:compileDebugKotlin` passed. On-device tap feel is not verified.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

@@ -113,7 +113,7 @@ fun AppRoot() {
     }
 
     // When the bottom tabs are hidden by scrolling, tapping the lower part of the
-    // screen brings them back and floats a short guide up. The detector only observes
+    // screen brings them back silently. The detector only observes
     // (never consumes), so buttons/scrolls underneath keep working; a real scroll
     // exceeds touch slop and is not mistaken for a tap.
     val tapToRevealTabs = Modifier.pointerInput(bottomUiVisible, showNowPlaying, imeVisible) {
@@ -144,7 +144,6 @@ fun AppRoot() {
                 val stayedPut = (up - downPosition).getDistance() <= viewConfiguration.touchSlop
                 if (quickTap && stayedPut && up.y > size.height * 0.70f) {
                     bottomUiVisible = true
-                    container.messages.show("下のタブを表示しました。下部をタップすると再表示できます")
                 }
             }
         }
