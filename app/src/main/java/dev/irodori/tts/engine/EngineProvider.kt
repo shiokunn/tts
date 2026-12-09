@@ -11,8 +11,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class EngineStatus(
     val label: String,
@@ -37,6 +39,18 @@ class EngineProvider(
     private val system = SystemTtsEngine(context)
     private val stub = StubIrodoriEngine(context, system)
     private val speech = SpeechCppIrodoriEngine(context, packs)
+
+    init {
+        // Deleting or replacing the GGUF must also release the native model (and its
+        // ~1.7 GB of weights) instead of leaving an orphaned handle in RAM.
+        scope.launch {
+            packs.state.collect { pack ->
+                if (pack !is PackState.Ready || pack.modelFile == null) {
+                    speech.close()
+                }
+            }
+        }
+    }
 
     val status: StateFlow<EngineStatus> =
         combine(settings.state, packs.state) { current, pack -> describe(current.engineMode, pack) }

@@ -129,11 +129,8 @@ class ModelPackManager(
                 }
                 install(partFile, normalizedUrl)
             } catch (cancel: CancellationException) {
-                _state.value = if (settings.state.value.packUrl.isBlank()) {
-                    PackState.NotConfigured
-                } else {
-                    PackState.Idle
-                }
+                // Keep an already-installed model usable after a canceled re-download.
+                refresh()
             } catch (t: Throwable) {
                 _state.value = PackState.Failed(t.message ?: "ダウンロードに失敗しました")
             }
