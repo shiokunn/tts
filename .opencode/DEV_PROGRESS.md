@@ -3,6 +3,10 @@
 Updated: 2026-12-09
 
 ## Todo
+- [ ] APK on-device verification: install/launch the CI APK, download the GGUF through the UI, generate, cancel, unload, background, rotation, RAM/heat, and AudioFocus
+  - Status: blocked (no connected Android device/emulator; native inference was verified outside the APK)
+  - Implementation: Phase 11 native engine and model manager complete
+  - Verification: APK + UI path not run
 - [ ] On-device verification: TalkBack, Japanese IME composition, Android 16 predictive back, small screens/large text, scroll hysteresis, AudioFocus handoff
   - Status: blocked (no connected Android device/emulator)
   - Implementation: —
@@ -50,7 +54,15 @@ Updated: 2026-12-09
   - Implementation: the fixed Generate settings summary + generate button now slides/fades out after a downward scroll using the existing 24 dp hysteresis, stays visible during IME/generation, and reappears on upward scroll or when the form reaches its end. The action bar height remains reserved in the scroll content so showing/hiding it does not resize the form.
   - Verification: `:app:compileDebugKotlin` passed; CI run 48282884024 passed all unit tests plus debug/release APK builds. Runtime scroll/animation behavior remains unverified without a device.
 
+## Completed (speech.cpp)
+- [x] Phase 11: v0.3.0 CPU speech.cpp engine
+  - Implementation: added the pinned `speech.cpp` / `ggml` submodules; CPU-only CMake target `irodori_speech`; JNI model load/synthesize/progress/audio/cancel/unload with thread-local errors and no C++ exception across JNI; Kotlin `SpeechCppIrodoriEngine`, `SpeechCppNative`, `AudioPcm` (WAV/MediaCodec reference decode + 16-bit WAV); `EngineMode.SPEECH_CPP` and AUTO selection; GGUF model manager (1.66 GB, Range resume, size/SHA-256, free-space check, single-file install); cancellation routed from the ViewModel; NDK/CMake/ABI Gradle config; CI submodules, pinned NDK/CMake, caches, `lib/arm64-v8a/libirodori_speech.so` check, failure logs; README/Settings license and source disclosure.
+  - Verification: `:app:compileDebugKotlin` passed. Native library built and linked for aarch64 on the Termux host (Termux Clang); JNI `nativeVersion()` returned 0.15.0 and invalid-path load returned `SPEECH_ERROR_IO` with a useful message. The official GGUF (SHA-256 `b7e32a22…c6cda7`) loaded and synthesized: no-reference/no-caption 3.32 s in 28.6 s (4 steps/4 threads), Voice Caption succeeded (3.08 s audio), reference WAV through `speech_voice_add` succeeded (3.20 s audio), and `nativeCancel` returned `cancelled` after 1.36 s. WAV peak/RMS confirmed non-silent. APK build, packaging, and on-device UI are not yet verified.
+  - Fixes found by real inference: `cfg_scale_speaker` must be omitted without a reference; it is now replaced by `cfg_scale_voice_caption` when a caption is present.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
-- Previous CI run 48167003101 (v0.1.x) succeeded. v0.2.0 CI run 48270412956 succeeded (unit tests + debug/release APKs). v0.2.1 CI run 48279431050 succeeded (12 unit tests + debug/release APKs).
+- Local Android NDK/CMake executables are also x86_64. Native validation used Termux Clang/CMake with the same aarch64 source tree; Android packaging still needs CI.
+- Added NDK `27.2.12479018`, CMake `3.22.1`; CI installs both.
+- Previous CI run 48167003101 (v0.1.x) succeeded. v0.2.0 CI run 48270412956 succeeded (unit tests + debug/release APKs). v0.2.1 CI run 48279431050 succeeded (12 unit tests + debug/release APKs). v0.2.2 CI run 48282884024 succeeded. v0.3.0 CI is pending.

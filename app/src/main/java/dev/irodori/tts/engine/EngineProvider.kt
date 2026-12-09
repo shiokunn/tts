@@ -8,6 +8,7 @@ import dev.irodori.tts.core.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -23,8 +24,8 @@ data class EngineStatus(
 /**
  * Chooses the engine for the current settings and model-pack state.
  *
- * TODO(ONNX): instantiate `OnnxIrodoriEngine(context, pack.root)` here when a pack is
- * ready and `EngineMode.AUTO` is selected. The rest of the app does not change.
+ * `AUTO` uses speech.cpp only when a GGUF is present and the native library loaded.
+ * The stub and system engines remain available so the UI never depends on a download.
  */
 class EngineProvider(
     context: Context,
@@ -35,6 +36,7 @@ class EngineProvider(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val system = SystemTtsEngine(context)
     private val stub = StubIrodoriEngine(context, system)
+    private val speech = SpeechCppIrodoriEngine(context, packs)
 
     val status: StateFlow<EngineStatus> =
         combine(settings.state, packs.state) { current, pack -> describe(current.engineMode, pack) }
@@ -47,43 +49,93 @@ class EngineProvider(
     fun resolveNow(): TtsEngine = when (settings.state.value.engineMode) {
         EngineMode.SYSTEM -> system
         EngineMode.STUB -> stub
-        EngineMode.AUTO -> if (packs.state.value is PackState.Ready) stub else system
+        EngineMode.SPEECH_CPP -> speech
+        EngineMode.AUTO -> when {
+            ggufReady(packs.state.value) -> speech
+            packs.state.value is PackState.Ready -> stub
+            else -> system
+        }
     }
 
-    /** Suspend for future async engine loading; a drop-in point for the ONNX engine. */
+    /** Suspend for future async engine loading; a drop-in point for engine warm-up. */
     suspend fun resolve(): TtsEngine = resolveNow()
 
-    fun release() {
-        system.close()
+    /** Routes cancellation to the engine that may currently be inside a blocking native call. */
+    fun cancelActive() {
+        speech.cancel()
     }
 
-    private fun describe(mode: EngineMode, pack: PackState): EngineStatus = when (mode) {
-        EngineMode.SYSTEM -> EngineStatus(
-            label = "端末TTS（簡易読み上げ）",
-            detail = "設定で端末TTS固定になっています。",
-            packReady = pack is PackState.Ready,
-            isStub = true,
-        )
-        EngineMode.STUB -> EngineStatus(
-            label = "Irodori v5 スタブ",
-            detail = "モデルパックの状態に関係なくスタブを使用します。",
-            packReady = pack is PackState.Ready,
-            isStub = true,
-        )
-        EngineMode.AUTO -> if (pack is PackState.Ready) {
-            EngineStatus(
-                label = "Irodori v5 スタブ",
-                detail = "モデルパックは準備済みです。ONNX推論エンジンはまだ接続されていません。",
-                packReady = true,
-                isStub = true,
-            )
+    fun release() {
+        speech.close()
+        system.close()
+        scope.cancel()
+    }
+
+    private fun ggufReady(pack: PackState): Boolean =
+        pack is PackState.Ready &&
+            pack.modelFile?.let { it.isFile && it.length() > 1024L } == true &&
+            SpeechCppNative.available
+
+    private fun describe(mode: EngineMode, pack: PackState): EngineStatus {
+        val ready = ggufReady(pack)
+        val nativeAvailable = SpeechCppNative.available
+        val speechLabel = when {
+            ready -> "Irodori v5-Small (speech.cpp / CPU)"
+            !nativeAvailable -> "speech.cpp（ネイティブ未読込）"
+            else -> "speech.cpp（GGUF未準備）"
+        }
+        val speechDetail = if (ready) {
+            "GGUFをCPUで読み込み、初回生成時にモデルを準備します。"
+        } else if (!nativeAvailable) {
+            "ネイティブライブラリを読み込めません。APKの arm64-v8a ビルドを確認してください。"
         } else {
-            EngineStatus(
-                label = "簡易読み上げ（端末TTS・モデル未準備）",
-                detail = "設定 › モデルパック から変換済みパックを取得すると、ここがIrodoriエンジンに切り替わります。",
-                packReady = false,
+            "設定 › モデル（GGUF）から取得してください。"
+        }
+        return when (mode) {
+            EngineMode.SYSTEM -> EngineStatus(
+                label = "端末TTS（簡易読み上げ）",
+                detail = "設定で端末TTS固定になっています。",
+                packReady = pack is PackState.Ready,
                 isStub = true,
             )
+            EngineMode.STUB -> EngineStatus(
+                label = "Irodori v5 スタブ",
+                detail = "モデルパックの状態に関係なくスタブを使用します。",
+                packReady = pack is PackState.Ready,
+                isStub = true,
+            )
+            EngineMode.SPEECH_CPP -> EngineStatus(
+                label = speechLabel,
+                detail = speechDetail,
+                packReady = ready,
+                isStub = false,
+            )
+            EngineMode.AUTO -> when {
+                ready -> EngineStatus(
+                    label = speechLabel,
+                    detail = "GGUFが準備済みです。speech.cpp のCPU推論を使用します。",
+                    packReady = true,
+                    isStub = false,
+                )
+                pack is PackState.Ready && !nativeAvailable -> EngineStatus(
+                    label = "Irodori v5 スタブ",
+                    detail = "GGUFはありますがネイティブライブラリを読み込めないため、スタブを使用します。",
+                    packReady = true,
+                    isStub = true,
+                )
+                pack is PackState.Ready -> EngineStatus(
+                    label = "Irodori v5 スタブ",
+                    detail = "旧パックにはGGUFがありません。設定 › モデル（GGUF）から取得してください。",
+                    packReady = true,
+                    isStub = true,
+                )
+                else -> EngineStatus(
+                    label = "簡易読み上げ（端末TTS・モデル未準備）",
+                    detail = "設定 › モデル（GGUF）から取得すると speech.cpp に切り替わります。",
+                    packReady = false,
+                    isStub = true,
+                )
+            }
         }
     }
 }

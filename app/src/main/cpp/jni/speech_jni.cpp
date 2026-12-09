@@ -1,0 +1,584 @@
+#include <jni.h>
+#include <android/log.h>
+
+#include <speech.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+constexpr const char * kLogTag = "IrodoriSpeechCpp";
+
+struct ModelHandle {
+    speech_model * model = nullptr;
+    int sample_rate = 0;
+
+    std::mutex run_mutex;
+    std::condition_variable run_cv;
+    bool running = false;
+    bool closed = false;
+
+    std::mutex request_mutex;
+    speech_request * request = nullptr;
+    std::atomic<bool> cancel{false};
+
+    std::mutex voice_mutex;
+    std::unordered_map<std::string, std::string> voices;
+    int voice_serial = 0;
+};
+
+thread_local int g_last_status = SPEECH_OK;
+thread_local std::string g_last_error;
+
+std::mutex g_log_mutex;
+std::string g_log_tail;
+
+void clear_error() {
+    g_last_status = SPEECH_OK;
+    g_last_error.clear();
+}
+
+void capture_error(const char * operation) {
+    const char * api = speech_last_error();
+    g_last_status = SPEECH_ERROR_INTERNAL;
+    g_last_error = operation ? operation : "speech.cpp";
+    if (api && *api) {
+        g_last_error += ": ";
+        g_last_error += api;
+    }
+}
+
+void capture_status(speech_status status, const char * operation) {
+    g_last_status = status;
+    const char * api = speech_last_error();
+    g_last_error = operation ? operation : "speech.cpp";
+    const char * name = speech_status_name(status);
+    if (name && *name) {
+        g_last_error += " [";
+        g_last_error += name;
+        g_last_error += "]";
+    }
+    if (api && *api) {
+        g_last_error += ": ";
+        g_last_error += api;
+    }
+}
+
+void append_log(const char * text) {
+    if (!text) return;
+    try {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_log_tail += text;
+        if (g_log_tail.size() > 16 * 1024) {
+            g_log_tail.erase(0, g_log_tail.size() - 16 * 1024);
+        }
+    } catch (...) {
+        // Logging must never disrupt synthesis or cross back into speech.cpp.
+        return;
+    }
+    __android_log_write(ANDROID_LOG_INFO, kLogTag, text);
+}
+
+void log_callback(speech_log_level level, const char * text, void *) {
+    int priority = ANDROID_LOG_INFO;
+    switch (level) {
+        case SPEECH_LOG_DEBUG: priority = ANDROID_LOG_DEBUG; break;
+        case SPEECH_LOG_INFO: priority = ANDROID_LOG_INFO; break;
+        case SPEECH_LOG_WARN: priority = ANDROID_LOG_WARN; break;
+        case SPEECH_LOG_ERROR: priority = ANDROID_LOG_ERROR; break;
+    }
+    if (text) __android_log_write(priority, kLogTag, text);
+    append_log(text);
+}
+
+std::string from_java(JNIEnv * env, jstring value) {
+    if (!value) return {};
+    const char * chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return {};
+    std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+ModelHandle * handle(jlong value) {
+    return reinterpret_cast<ModelHandle *>(static_cast<intptr_t>(value));
+}
+
+bool set_option_string(speech_request * request, const char * name, const std::string & value,
+                       const char * operation) {
+    if (value.empty()) return true;
+    speech_option option;
+    if (speech_option_from_name(name, &option) != SPEECH_OK) {
+        capture_error(operation);
+        return false;
+    }
+    const speech_status status = speech_request_set_string(request, option, value.c_str());
+    if (status != SPEECH_OK) {
+        capture_status(status, operation);
+        return false;
+    }
+    return true;
+}
+
+bool set_option_int(speech_request * request, const char * name, int64_t value, const char * operation) {
+    speech_option option;
+    if (speech_option_from_name(name, &option) != SPEECH_OK) {
+        capture_error(operation);
+        return false;
+    }
+    const speech_status status = speech_request_set_int(request, option, value);
+    if (status != SPEECH_OK) {
+        capture_status(status, operation);
+        return false;
+    }
+    return true;
+}
+
+bool set_option_float(speech_request * request, const char * name, double value, const char * operation) {
+    speech_option option;
+    if (speech_option_from_name(name, &option) != SPEECH_OK) {
+        capture_error(operation);
+        return false;
+    }
+    const speech_status status = speech_request_set_float(request, option, value);
+    if (status != SPEECH_OK) {
+        capture_status(status, operation);
+        return false;
+    }
+    return true;
+}
+
+std::string voice_for_reference(ModelHandle * model, const std::string & path) {
+    if (path.empty()) return {};
+    std::lock_guard<std::mutex> lock(model->voice_mutex);
+    auto found = model->voices.find(path);
+    if (found != model->voices.end()) return found->second;
+    std::string name = "ref_" + std::to_string(++model->voice_serial);
+    const speech_status status = speech_voice_add(model->model, name.c_str(), path.c_str());
+    if (status != SPEECH_OK) {
+        capture_status(status, "speech_voice_add");
+        return {};
+    }
+    model->voices.emplace(path, name);
+    return name;
+}
+
+struct JniSink {
+    JNIEnv * env = nullptr;
+    jobject callback = nullptr;
+    jmethodID on_audio = nullptr;
+    jmethodID on_progress = nullptr;
+    std::atomic<bool> * cancel = nullptr;
+};
+
+int audio_callback(const float * samples, size_t count, void * user_data) {
+    auto * sink = static_cast<JniSink *>(user_data);
+    if (!sink || !sink->env || !sink->callback) return 1;
+    if (sink->cancel && sink->cancel->load(std::memory_order_relaxed)) return 1;
+    if (count == 0 || count > static_cast<size_t>(INT32_MAX)) return 0;
+    jfloatArray array = sink->env->NewFloatArray(static_cast<jsize>(count));
+    if (!array) return 1;
+    sink->env->SetFloatArrayRegion(array, 0, static_cast<jsize>(count), samples);
+    if (sink->env->ExceptionCheck()) {
+        sink->env->ExceptionDescribe();
+        sink->env->ExceptionClear();
+        sink->env->DeleteLocalRef(array);
+        return 1;
+    }
+    sink->env->CallVoidMethod(sink->callback, sink->on_audio, array);
+    sink->env->DeleteLocalRef(array);
+    if (sink->env->ExceptionCheck()) {
+        sink->env->ExceptionDescribe();
+        sink->env->ExceptionClear();
+        return 1;
+    }
+    return 0;
+}
+
+int progress_callback(double done, void * user_data) {
+    auto * sink = static_cast<JniSink *>(user_data);
+    if (!sink || !sink->env || !sink->callback) return 1;
+    if (sink->cancel && sink->cancel->load(std::memory_order_relaxed)) return 1;
+    sink->env->CallVoidMethod(sink->callback, sink->on_progress, static_cast<jdouble>(done));
+    if (sink->env->ExceptionCheck()) {
+        sink->env->ExceptionDescribe();
+        sink->env->ExceptionClear();
+        return 1;
+    }
+    return 0;
+}
+
+void finish_run(ModelHandle * model, speech_request * request) {
+    if (request) {
+        {
+            std::lock_guard<std::mutex> lock(model->request_mutex);
+            if (model->request == request) model->request = nullptr;
+        }
+        speech_request_free(request);
+    } else {
+        std::lock_guard<std::mutex> lock(model->request_mutex);
+        model->request = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(model->run_mutex);
+        model->running = false;
+    }
+    model->run_cv.notify_all();
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *) {
+    speech_log_set(log_callback, nullptr);
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobject, jstring path, jint threads) {
+    speech_model * pending_model = nullptr;
+    try {
+    clear_error();
+    if (!path) {
+        g_last_error = "model path is null";
+        return 0;
+    }
+    std::string model_path = from_java(env, path);
+    if (env->ExceptionCheck()) return 0;
+
+    speech_load_params * params = nullptr;
+    speech_status status = speech_load_params_new(&params);
+    if (status != SPEECH_OK) {
+        capture_status(status, "speech_load_params_new");
+        return 0;
+    }
+    speech_load_params_set_device(params, "cpu");
+    if (threads > 0) speech_load_params_set_threads(params, threads);
+
+    speech_model * model = nullptr;
+    status = speech_model_load(model_path.c_str(), params, &model);
+    speech_load_params_free(params);
+    if (status != SPEECH_OK || !model) {
+        capture_status(status, "speech_model_load");
+        return 0;
+    }
+    pending_model = model;
+
+    int sample_rate = 48000;
+    speech_model_info * info = nullptr;
+    if (speech_model_get_info(model, &info) == SPEECH_OK && info) {
+        const int rate = speech_model_info_sample_rate(info);
+        if (rate > 0) sample_rate = rate;
+        speech_model_info_free(info);
+    }
+
+    auto * handle = new (std::nothrow) ModelHandle();
+    if (!handle) {
+        speech_model_free(model);
+        g_last_error = "out of memory creating the model handle";
+        return 0;
+    }
+    handle->model = model;
+    handle->sample_rate = sample_rate;
+    pending_model = nullptr;
+    return static_cast<jlong>(reinterpret_cast<intptr_t>(handle));
+    } catch (const std::exception & error) {
+        if (pending_model) speech_model_free(pending_model);
+        g_last_error = std::string("nativeLoadModel: ") + error.what();
+        g_last_status = SPEECH_ERROR_INTERNAL;
+        return 0;
+    } catch (...) {
+        if (pending_model) speech_model_free(pending_model);
+        g_last_error = "nativeLoadModel: unknown C++ exception";
+        g_last_status = SPEECH_ERROR_INTERNAL;
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeUnloadModel(JNIEnv *, jobject, jlong value) {
+    try {
+    auto * model = handle(value);
+    if (!model) return;
+    {
+        std::lock_guard<std::mutex> lock(model->run_mutex);
+        model->closed = true;
+    }
+    model->cancel.store(true, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(model->request_mutex);
+        if (model->request) speech_request_cancel(model->request);
+    }
+    {
+        std::unique_lock<std::mutex> lock(model->run_mutex);
+        model->run_cv.wait(lock, [model] { return !model->running; });
+    }
+    if (model->model) speech_model_free(model->model);
+    model->model = nullptr;
+    delete model;
+    } catch (...) {
+        // The handle may already be gone; never let an exception cross JNI.
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeCancel(JNIEnv *, jobject, jlong value) {
+    try {
+    auto * model = handle(value);
+    if (!model) return;
+    model->cancel.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(model->request_mutex);
+    if (model->request) speech_request_cancel(model->request);
+    } catch (...) {
+        // Cancellation is best effort.
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
+    JNIEnv * env, jobject, jlong value, jstring text, jstring voice_caption, jstring instructions,
+    jstring reference_wav, jint steps, jfloat cfg_text, jfloat cfg_voice, jfloat cfg_style,
+    jfloat cfg_tag, jfloat duration_scale, jlong seed, jobject callback) {
+    bool run_started = false;
+    speech_request * request = nullptr;
+    jobject callback_global = nullptr;
+    ModelHandle * model = nullptr;
+    try {
+    clear_error();
+    model = handle(value);
+    if (!model || !model->model) {
+        g_last_error = "model is not loaded";
+        return SPEECH_ERROR_INVALID_ARGUMENT;
+    }
+    if (!callback) {
+        g_last_error = "callback is null";
+        return SPEECH_ERROR_INVALID_ARGUMENT;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(model->run_mutex);
+        if (model->closed) {
+            g_last_error = "model has been released";
+            return SPEECH_ERROR_INVALID_ARGUMENT;
+        }
+        if (model->running) {
+            g_last_error = "another synthesis is running";
+            return SPEECH_ERROR_INVALID_ARGUMENT;
+        }
+        model->running = true;
+        run_started = true;
+    }
+    model->cancel.store(false, std::memory_order_relaxed);
+
+    const std::string native_text = from_java(env, text);
+    const std::string native_voice_caption = from_java(env, voice_caption);
+    const std::string native_instructions = from_java(env, instructions);
+    const std::string native_reference = from_java(env, reference_wav);
+    if (env->ExceptionCheck()) {
+        finish_run(model, nullptr);
+        g_last_error = "could not read the request strings";
+        return SPEECH_ERROR_INVALID_ARGUMENT;
+    }
+
+    speech_status status = speech_request_new(model->model, &request);
+    if (status != SPEECH_OK || !request) {
+        capture_status(status, "speech_request_new");
+        finish_run(model, nullptr);
+        return status < 0 ? status : SPEECH_ERROR_INTERNAL;
+    }
+    {
+        std::lock_guard<std::mutex> lock(model->request_mutex);
+        model->request = request;
+    }
+
+    JniSink sink;
+    sink.env = env;
+    callback_global = env->NewGlobalRef(callback);
+    sink.callback = callback_global;
+    sink.cancel = &model->cancel;
+    if (!sink.callback) {
+        finish_run(model, request);
+        run_started = false;
+        g_last_error = "could not retain the Kotlin callback";
+        return SPEECH_ERROR_OUT_OF_MEMORY;
+    }
+    jclass callback_class = env->GetObjectClass(callback);
+    if (!callback_class) {
+        env->DeleteGlobalRef(callback_global);
+        callback_global = nullptr;
+        finish_run(model, request);
+        request = nullptr;
+        run_started = false;
+        g_last_error = "could not inspect the Kotlin callback";
+        return SPEECH_ERROR_INVALID_ARGUMENT;
+    }
+    sink.on_audio = env->GetMethodID(callback_class, "onAudio", "([F)V");
+    sink.on_progress = env->GetMethodID(callback_class, "onProgress", "(D)V");
+    env->DeleteLocalRef(callback_class);
+    if (!sink.on_audio || !sink.on_progress || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteGlobalRef(callback_global);
+        callback_global = nullptr;
+        finish_run(model, request);
+        request = nullptr;
+        run_started = false;
+        g_last_error = "Kotlin callback has no onAudio/onProgress method";
+        return SPEECH_ERROR_INVALID_ARGUMENT;
+    }
+
+    auto cleanup = [&]() {
+        if (callback_global) {
+            env->DeleteGlobalRef(callback_global);
+            callback_global = nullptr;
+        }
+        finish_run(model, request);
+        request = nullptr;
+        run_started = false;
+    };
+
+    status = speech_request_set_text(request, native_text.c_str());
+    if (status != SPEECH_OK) {
+        capture_status(status, "speech_request_set_text");
+        cleanup();
+        return g_last_status;
+    }
+    if (!set_option_string(request, "language", "ja", "language")) {
+        cleanup();
+        return g_last_status;
+    }
+    if (native_reference.empty()) {
+        if (!set_option_string(request, "voice", "none", "voice")) {
+            cleanup();
+            return g_last_status;
+        }
+        if (!native_voice_caption.empty() &&
+            !set_option_string(request, "voice_caption", native_voice_caption, "voice_caption")) {
+            cleanup();
+            return g_last_status;
+        }
+    } else {
+        const std::string voice = voice_for_reference(model, native_reference);
+        if (voice.empty()) {
+            cleanup();
+            if (g_last_status >= 0) g_last_status = SPEECH_ERROR_IO;
+            return g_last_status;
+        }
+        if (!set_option_string(request, "voice", voice, "voice")) {
+            cleanup();
+            return g_last_status;
+        }
+    }
+    if (!native_instructions.empty() &&
+        !set_option_string(request, "instructions", native_instructions, "instructions")) {
+        cleanup();
+        return g_last_status;
+    }
+    if (!set_option_int(request, "steps", steps, "steps") ||
+        !set_option_float(request, "cfg_scale_text", cfg_text, "cfg_scale_text") ||
+        !set_option_float(request, "cfg_scale_instructions", cfg_style, "cfg_scale_instructions") ||
+        !set_option_float(request, "cfg_scale_tag", cfg_tag, "cfg_scale_tag") ||
+        !set_option_float(request, "duration_scale", duration_scale, "duration_scale") ||
+        !set_option_int(request, "seed", seed, "seed")) {
+        cleanup();
+        return g_last_status;
+    }
+    // speech.cpp rejects cfg_scale_speaker when the request has no reference voice, and
+    // cfg_scale_voice_caption only applies to a caption. Send exactly the guidance that
+    // the active conditioning path uses.
+    if (!native_reference.empty()) {
+        if (!set_option_float(request, "cfg_scale_speaker", cfg_voice, "cfg_scale_speaker")) {
+            cleanup();
+            return g_last_status;
+        }
+    } else if (!native_voice_caption.empty()) {
+        if (!set_option_float(request, "cfg_scale_voice_caption", cfg_voice, "cfg_scale_voice_caption")) {
+            cleanup();
+            return g_last_status;
+        }
+    }
+    status = speech_request_set_progress(request, progress_callback, &sink);
+    if (status != SPEECH_OK) {
+        capture_status(status, "speech_request_set_progress");
+        cleanup();
+        return g_last_status;
+    }
+
+    if (model->cancel.load(std::memory_order_relaxed)) {
+        speech_request_cancel(request);
+    }
+    const speech_status result = speech_synthesize(request, audio_callback, &sink);
+    if (result != SPEECH_OK) {
+        capture_status(result, "speech_synthesize");
+    }
+    cleanup();
+    return result;
+    } catch (const std::exception & error) {
+        if (run_started) {
+            if (callback_global) env->DeleteGlobalRef(callback_global);
+            finish_run(model, request);
+        }
+        g_last_error = std::string("nativeSynthesize: ") + error.what();
+        g_last_status = SPEECH_ERROR_INTERNAL;
+        return SPEECH_ERROR_INTERNAL;
+    } catch (...) {
+        if (run_started) {
+            if (callback_global) env->DeleteGlobalRef(callback_global);
+            finish_run(model, request);
+        }
+        g_last_error = "nativeSynthesize: unknown C++ exception";
+        g_last_status = SPEECH_ERROR_INTERNAL;
+        return SPEECH_ERROR_INTERNAL;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeSampleRate(JNIEnv *, jobject, jlong value) {
+    try {
+        auto * model = handle(value);
+        return model ? model->sample_rate : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastStatus(JNIEnv *, jobject) {
+    return g_last_status;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastError(JNIEnv * env, jobject) {
+    try {
+        return env->NewStringUTF(g_last_error.c_str());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLogTail(JNIEnv * env, jobject) {
+    try {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        return env->NewStringUTF(g_log_tail.c_str());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeVersion(JNIEnv * env, jobject) {
+    try {
+        return env->NewStringUTF(speech_version());
+    } catch (...) {
+        return nullptr;
+    }
+}

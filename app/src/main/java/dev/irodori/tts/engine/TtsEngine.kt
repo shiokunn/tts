@@ -2,7 +2,7 @@ package dev.irodori.tts.engine
 
 import java.io.File
 
-/** Sampling parameters that the real ONNX engine will consume. */
+/** Sampling parameters shared by the stub and speech.cpp. */
 data class GenerationParams(
     val steps: Int,
     val cfgText: Float,
@@ -33,8 +33,8 @@ data class SynthesisResult(
 /**
  * Everything the UI knows about a speech engine.
  *
- * The stub and the device TTS implement this today; the ONNX Runtime engine will be one
- * more implementation, selected in [EngineProvider], without touching the screens.
+ * The stub, the device TTS, and the speech.cpp Irodori engine implement this; the
+ * selection lives in [EngineProvider] so screens stay engine-agnostic.
  */
 interface TtsEngine {
 
@@ -56,6 +56,9 @@ interface TtsEngine {
         request: SynthesisRequest,
         onProgress: (progress: Float, stage: String) -> Unit,
     ): SynthesisResult
+
+    /** Asks a running native/device synthesis to stop; a no-op for engines without one. */
+    fun cancel() = Unit
 
     fun close() = Unit
 }

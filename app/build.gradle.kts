@@ -7,18 +7,43 @@ android {
     namespace = "dev.irodori.tts"
     compileSdk = 37
     compileSdkMinor = 1
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.3.0"
 
-        // ONNX Runtime Android ships arm64-v8a / x86_64. Restricting to 64-bit keeps the
-        // APK small while covering real devices and emulators.
+        // speech.cpp and the preserved ONNX dependency both cover 64-bit ABIs. Keep
+        // arm64-v8a for devices and x86_64 for emulators; there is no 32-bit build.
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
+        externalNativeBuild {
+            cmake {
+                // speech.cpp brings its own ggml fork. Only the JNI target is built; the
+                // upstream CLI, tests and checks are not part of the APK.
+                targets += "irodori_speech"
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DGGML_NATIVE=OFF",
+                    "-DGGML_OPENMP=OFF",
+                    "-DGGML_VULKAN=OFF",
+                    "-DGGML_CUDA=OFF",
+                    "-DGGML_METAL=OFF",
+                )
+                cppFlags += listOf("-O3")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 

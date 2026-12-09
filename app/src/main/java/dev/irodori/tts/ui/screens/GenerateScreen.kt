@@ -80,7 +80,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.TagParser
-import dev.irodori.tts.core.PackState
 import dev.irodori.tts.ui.TagCatalog
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
@@ -125,7 +124,6 @@ fun GenerateScreen(
         vm.playback.map { it.playing }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
     val settings by vm.settingsState.collectAsStateWithLifecycle()
-    val pack by vm.packState.collectAsStateWithLifecycle()
     val inlineTags = remember(ui.text.text) { TagParser.parse(ui.text.text) }
     var actionBarHeightPx by remember { mutableIntStateOf(0) }
     var actionBarVisible by remember { mutableStateOf(true) }
@@ -219,7 +217,7 @@ fun GenerateScreen(
                         engineLabel = ui.engine.label,
                         engineDetail = ui.engine.detail,
                         isStub = ui.engine.isStub,
-                        packReady = pack is PackState.Ready,
+                        packReady = ui.engine.packReady,
                         onOpenSettings = onOpenSettings,
                     )
                 }
@@ -739,7 +737,7 @@ private fun EngineGlassCard(
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    text = if (packReady) "モデルパック準備済み" else "モデルパック未準備",
+                    text = if (packReady) "GGUFモデル準備済み" else "GGUFモデル未準備",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

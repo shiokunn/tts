@@ -4,7 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.delay
 
 /**
- * Placeholder for the Irodori-TTS v5 ONNX engine.
+ * Placeholder used when no speech.cpp GGUF is ready.
  *
  * It walks through the real pipeline stages (normalize → tokenize → encode → sample →
  * decode) so the UI, progress reporting and history behave exactly like they will with
@@ -32,7 +32,7 @@ class StubIrodoriEngine(
             0.01f to "テキストを正規化しています",
             0.06f to "Unigramトークナイザで分割しています",
             0.14f to "Voice / Style キャプションをエンコードしています",
-            0.22f to "参照音声の条件を準備しています（未実装）",
+            0.22f to "参照音声の条件を準備しています（スタブ）",
             0.30f to "拡散サンプリングを実行しています（スタブ）",
             0.72f to "DACVAEで音声にデコードしています（スタブ）",
             0.86f to "WAVを書き出しています",
@@ -58,7 +58,7 @@ class StubIrodoriEngine(
             notes = listOf(
                 "スタブ実装です。音声は端末TTSで生成しており、Irodoriモデルはまだ動いていません。",
                 "Voice / Style キャプション、タグ、参照音声はまだ音声に反映されません。",
-                "モデルパックを用意したあと、EngineProvider の返却先をONNX実装に差し替えてください。",
+                "GGUFモデルを取得すると speech.cpp エンジンに切り替わります。",
             ),
         )
     }

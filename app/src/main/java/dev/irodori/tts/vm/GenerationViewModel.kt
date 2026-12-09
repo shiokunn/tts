@@ -390,6 +390,9 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         )
         player.stop()
         generationJob?.cancel()
+        // A native synthesis may still be unwinding; cancel it before the new request
+        // waits on the engine's synthesis mutex.
+        engines.cancelActive()
         generationJob = viewModelScope.launch {
             _ui.update { it.copy(isGenerating = true, progress = 0f, stage = "準備中…", result = null) }
             try {
@@ -440,6 +443,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelGeneration() {
         generationJob?.cancel()
+        engines.cancelActive()
         generationJob = null
     }
 
@@ -472,6 +476,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         recorder.release()
         generationJob?.cancel()
+        engines.cancelActive()
         recordJob?.cancel()
     }
 

@@ -19,8 +19,11 @@ enum class ThemeMode {
 }
 
 enum class EngineMode {
-    /** Use the converted model pack when it is ready, otherwise the device TTS. */
+    /** Use speech.cpp when its GGUF is ready, otherwise an older pack/stub or device TTS. */
     AUTO,
+
+    /** Always use the speech.cpp Irodori engine; report a clear error if the GGUF is absent. */
+    SPEECH_CPP,
 
     /** Always use the stub Irodori engine (useful while designing the UI). */
     STUB,
@@ -30,8 +33,8 @@ enum class EngineMode {
 }
 
 /**
- * Parameters the future ONNX engine will accept. The stub ignores most of them, but the
- * settings screen already edits them so the wire format does not change later.
+ * Sampling parameters shared by the stub and speech.cpp. The native engine maps them to
+ * speech.cpp's steps/CFG/duration/seed request options.
  */
 data class AppSettings(
     val steps: Int = 12,
@@ -44,8 +47,8 @@ data class AppSettings(
     val randomSeed: Boolean = true,
     val engineMode: EngineMode = EngineMode.AUTO,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val packUrl: String = "",
-    val packSha256: String = "",
+    val packUrl: String = ModelPackDefaults.DEFAULT_URL,
+    val packSha256: String = ModelPackDefaults.DEFAULT_SHA256,
 ) {
     fun toGenerationParams(): GenerationParams = GenerationParams(
         steps = steps,
@@ -80,7 +83,7 @@ class SettingsRepository(context: Context) {
             ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)!!)
         }.getOrDefault(ThemeMode.SYSTEM),
         packUrl = prefs.getString(KEY_PACK_URL, ModelPackDefaults.DEFAULT_URL).orEmpty(),
-        packSha256 = prefs.getString(KEY_PACK_SHA, "").orEmpty(),
+        packSha256 = prefs.getString(KEY_PACK_SHA, ModelPackDefaults.DEFAULT_SHA256).orEmpty(),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {

@@ -107,7 +107,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v0.2.2",
+                        text = "v0.3.0",
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -188,8 +188,8 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "ONNX Runtime は依存に含まれています。TtsEngine 実装を " +
-                            "EngineProvider に接続すると本物の推論に切り替わります。",
+                        text = "自動では GGUF があるとき speech.cpp（CPU）を使います。" +
+                            "参照音声は最大120秒で話者条件に使い、未指定ならキャプションで声を指定します。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -199,7 +199,7 @@ fun SettingsScreen(
             item {
                 GlassCard {
                     SectionTitle(
-                        title = "モデルパック",
+                        title = "モデル（GGUF）",
                         subtitle = ModelPackDefaults.PACK_LABEL,
                         trailing = {
                             Icon(
@@ -212,7 +212,7 @@ fun SettingsScreen(
                     GlassTextField(
                         value = urlDraft,
                         onValueChange = { urlDraft = it },
-                        placeholder = "https://…/irodori-v5-pack.zip",
+                        placeholder = "https://…/Irodori-TTS-1.3B-v5-Q8_0.gguf",
                         label = "配布元URL",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
@@ -220,7 +220,7 @@ fun SettingsScreen(
                         value = shaDraft,
                         onValueChange = { shaDraft = it },
                         placeholder = "ダウンロード後に検証します",
-                        label = "SHA-256（任意）",
+                        label = "SHA-256",
                     )
 
                     PackStateView(pack)
@@ -267,8 +267,8 @@ fun SettingsScreen(
                         TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
                     }
                     Text(
-                        text = "パックはまだ公開されていません。README の変換手順で作成し、zip の URL を" +
-                            "ここに貼ってください。",
+                        text = "初回は約1.66 GB（Q8_0）をダウンロードします。APKには同梱しません。" +
+                            "ライセンス: ${ModelPackDefaults.LICENSE}。声の複製は同意済みの音声だけに使ってください。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -378,11 +378,21 @@ fun SettingsScreen(
                         },
                     )
                     Text(
-                        text = "Irodori TTS for Android 0.2.2（Liquid Glass UI / スタブ）",
+                        text = "Irodori TTS for Android 0.3.0（Liquid Glass UI / speech.cpp CPU）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
                         text = "モデル: Aratako/Irodori-TTS-v5-Small（MIT）/ v5-Small-MF 対応予定",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "推論: speech.cpp 0.15.0（MIT）/ nyosegawa/speech.cpp",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "GGUF: sakasegawa/Irodori-TTS-v5-Small-GGUF（MIT）/ Q8_0",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -392,7 +402,8 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "このビルドの推論はスタブと端末TTSのみです。音声はIrodoriモデルで生成されません。",
+                        text = "GGUFが未取得のときはスタブ／端末TTSにフォールバックします。" +
+                            "speech.cpp のCPU推論は初回にモデル読み込みの時間がかかります。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -459,7 +470,8 @@ private fun PackStateView(pack: PackState) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.tertiary,
             )
-            PackHint(pack.root.absolutePath)
+            val model = pack.modelFile
+            PackHint(model?.absolutePath ?: "GGUFが見つかりません（旧ONNXパック）")
         }
 
         is PackState.Failed -> {
@@ -523,19 +535,20 @@ private fun ThemeMode.label(): String = when (this) {
 
 private fun EngineMode.label(): String = when (this) {
     EngineMode.AUTO -> "自動"
+    EngineMode.SPEECH_CPP -> "speech.cpp固定"
     EngineMode.STUB -> "スタブ固定"
     EngineMode.SYSTEM -> "端末TTS固定"
 }
 
 private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_073_741_824L -> "%.2f GB".format(bytes / 1_073_741_824f)
-    bytes >= 1_048_576L -> "%.1f MB".format(bytes / 1_048_576f)
-    bytes >= 1_024L -> "%.0f KB".format(bytes / 1_024f)
+    bytes >= 1_000_000_000L -> "%.2f GB".format(bytes / 1_000_000_000f)
+    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000f)
+    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000f)
     else -> "$bytes B"
 }
 
 private fun formatSpeed(bytesPerSecond: Long): String = when {
     bytesPerSecond <= 0L -> "—"
-    bytesPerSecond >= 1_048_576L -> "%.1f MB/s".format(bytesPerSecond / 1_048_576f)
-    else -> "%.0f KB/s".format(bytesPerSecond / 1_024f)
+    bytesPerSecond >= 1_000_000L -> "%.1f MB/s".format(bytesPerSecond / 1_000_000f)
+    else -> "%.0f KB/s".format(bytesPerSecond / 1_000f)
 }

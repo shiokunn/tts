@@ -20,6 +20,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -31,7 +34,19 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37.1" "build-tools;37.0.0" "platform-tools"
+            "platforms;android-37.1" "build-tools;37.0.0" "platform-tools" \
+            "cmake;3.22.1" "ndk;27.2.12479018"
+
+      - name: Restore native and Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            app/.cxx
+          key: ${{ runner.os }}-irodori-native-${{ hashFiles('app/build.gradle.kts', 'app/src/main/cpp/**', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-irodori-native-
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -44,6 +59,30 @@ jobs:
 
       - name: Build release APK (debug-signed, directly installable)
         run: ./gradlew assembleRelease --stacktrace
+
+      - name: Verify arm64 speech.cpp library in APKs
+        run: |
+          set -euo pipefail
+          for apk in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            echo "Checking $apk"
+            unzip -l "$apk" | grep -q 'lib/arm64-v8a/libirodori_speech.so' || {
+              echo "libirodori_speech.so is missing from $apk"
+              unzip -l "$apk" | grep 'lib/' || true
+              exit 1
+            }
+          done
+
+      - name: Upload native build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-build-logs
+          path: |
+            app/.cxx/**/build.ninja
+            app/.cxx/**/*.log
+            app/build/outputs/logs
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7

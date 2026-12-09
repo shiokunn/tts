@@ -161,7 +161,7 @@ fun ReferenceAudioPanel(
         }
 
         Text(
-            text = "参照音声はスタブではまだ使われません。ONNX接続時に参照音声エンコーダへ渡します。",
+            text = "speech.cpp では参照音声を話者条件（voice）として使います。未指定ならVoiceキャプションで声を指定できます。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

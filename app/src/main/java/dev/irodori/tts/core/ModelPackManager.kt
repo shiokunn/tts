@@ -1,6 +1,7 @@
 package dev.irodori.tts.core
 
 import android.content.Context
+import android.os.StatFs
 import android.os.SystemClock
 import java.io.File
 import java.io.FileOutputStream
@@ -32,18 +33,22 @@ sealed interface PackState {
     }
     data class Verifying(val progress: Float) : PackState
     data class Extracting(val entries: Int) : PackState
-    data class Ready(val root: File, val sizeBytes: Long, val downloadedAt: Long) : PackState
+    data class Ready(
+        val root: File,
+        val sizeBytes: Long,
+        val downloadedAt: Long,
+        /** The GGUF consumed by speech.cpp, or null for an older ONNX/ZIP pack. */
+        val modelFile: File? = null,
+    ) : PackState
     data class Failed(val message: String) : PackState
 }
 
 /**
- * Downloads the converted ONNX model pack from a user supplied URL.
+ * Downloads the Irodori-TTS v5 GGUF used by speech.cpp.
  *
- * The pack can be a single file (e.g. `.zip`, or one `.onnx`) or a zip that is extracted
- * under `files/packs/content/`. Resumable via HTTP Range, optional SHA-256 check.
- *
- * Nothing in the URL is hard-coded: replace it from the settings screen, or change
- * [ModelPackDefaults.DEFAULT_URL] and rebuild.
+ * A single `.gguf` is moved into `files/packs/content/`; ZIP packs are still supported
+ * for compatibility with the earlier ONNX skeleton. Downloads are resumable through
+ * HTTP Range, checked against the published SHA-256, and never bundled in the APK.
  */
 class ModelPackManager(
     private val context: Context,
@@ -68,12 +73,20 @@ class ModelPackManager(
 
     fun refresh() {
         val root = contentDir
-        val ready = markerFile.exists() && root.isDirectory && root.listFiles()?.isNotEmpty() == true
+        val files = if (root.isDirectory) {
+            root.walkTopDown().filter { it.isFile }.toList()
+        } else {
+            emptyList()
+        }
+        val ready = markerFile.exists() && files.isNotEmpty()
         _state.value = when {
             ready -> PackState.Ready(
                 root = root,
-                sizeBytes = root.walkTopDown().filter { it.isFile }.sumOf { it.length() },
+                sizeBytes = files.sumOf { it.length() },
                 downloadedAt = markerFile.lastModified(),
+                modelFile = files
+                    .filter { it.extension.equals("gguf", ignoreCase = true) }
+                    .maxByOrNull { it.lastModified() },
             )
             settings.state.value.packUrl.isBlank() -> PackState.NotConfigured
             else -> PackState.Idle
@@ -82,26 +95,39 @@ class ModelPackManager(
 
     fun download(url: String = settings.state.value.packUrl, sha256: String = settings.state.value.packSha256) {
         if (job?.isActive == true) return
-        if (url.isBlank()) {
+        val normalizedUrl = url.trim()
+        val normalizedSha = sha256.trim().ifEmpty {
+            if (normalizedUrl == ModelPackDefaults.DEFAULT_URL) ModelPackDefaults.DEFAULT_SHA256 else ""
+        }
+        if (normalizedUrl.isBlank()) {
             _state.value = PackState.Failed("配布元URLが未設定です")
             return
         }
-        settings.update { it.copy(packUrl = url.trim(), packSha256 = sha256.trim()) }
+        settings.update { it.copy(packUrl = normalizedUrl, packSha256 = normalizedSha) }
         job = scope.launch {
             try {
                 packsDir.mkdirs()
+                val expectedBytes = ModelPackDefaults.expectedBytesFor(normalizedUrl)
+                ensureFreeSpace(expectedBytes)
                 val previousUrl = runCatching { partUrlFile.readText() }.getOrDefault("")
-                if (previousUrl != url.trim()) {
+                if (previousUrl != normalizedUrl) {
                     partFile.delete()
-                    partUrlFile.writeText(url.trim())
+                    partUrlFile.writeText(normalizedUrl)
                 }
-                downloadToPartFile(url.trim())
-                val expected = sha256.trim()
-                if (expected.isNotEmpty()) {
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                if (expectedBytes <= 0 || existingBytes != expectedBytes) {
+                    downloadToPartFile(normalizedUrl, expectedBytes)
+                }
+                if (expectedBytes > 0 && partFile.length() != expectedBytes) {
+                    throw IllegalStateException(
+                        "ファイルサイズが一致しません (expected=$expectedBytes, actual=${partFile.length()})",
+                    )
+                }
+                if (normalizedSha.isNotEmpty()) {
                     _state.value = PackState.Verifying(0f)
-                    verifySha256(partFile, expected)
+                    verifySha256(partFile, normalizedSha)
                 }
-                install(partFile, url.trim())
+                install(partFile, normalizedUrl)
             } catch (cancel: CancellationException) {
                 _state.value = if (settings.state.value.packUrl.isBlank()) {
                     PackState.NotConfigured
@@ -130,13 +156,25 @@ class ModelPackManager(
         if (_state.value is PackState.Failed) refresh()
     }
 
-    private suspend fun downloadToPartFile(url: String) {
+    private fun ensureFreeSpace(expectedBytes: Long) {
+        if (expectedBytes <= 0) return
+        val existing = if (partFile.exists()) partFile.length() else 0L
+        val required = (expectedBytes - existing).coerceAtLeast(0L) + 128L * 1024 * 1024
+        val available = StatFs(packsDir.absolutePath).availableBytes
+        if (available < required) {
+            throw IllegalStateException(
+                "空き容量が不足しています（必要 ${formatBytes(required)} / 空き ${formatBytes(available)}）",
+            )
+        }
+    }
+
+    private suspend fun downloadToPartFile(url: String, expectedBytes: Long) {
         val existing = if (partFile.exists()) partFile.length() else 0L
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 20_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "IrodoriTTS-Android/0.1")
+            setRequestProperty("User-Agent", "IrodoriTTS-Android/0.3")
             if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
         }
         connection.connect()
@@ -152,7 +190,11 @@ class ModelPackManager(
             start = 0L
         }
         val length = connection.contentLengthLong
-        val total = if (length > 0) length + start else -1L
+        val total = when {
+            length > 0 -> length + start
+            expectedBytes > 0 -> expectedBytes
+            else -> -1L
+        }
         var downloaded = start
         var speed = 0L
         var lastTick = SystemClock.elapsedRealtime()
@@ -195,7 +237,11 @@ class ModelPackManager(
         } else {
             contentDir.deleteRecursively()
             contentDir.mkdirs()
-            downloaded.copyTo(File(contentDir, fileName), overwrite = true)
+            val destination = File(contentDir, fileName)
+            if (!downloaded.renameTo(destination)) {
+                downloaded.copyTo(destination, overwrite = true)
+                downloaded.delete()
+            }
         }
         downloaded.delete()
         partUrlFile.delete()
@@ -242,7 +288,7 @@ class ModelPackManager(
                 }
             }
         }
-        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         if (!actual.equals(expected.trim(), ignoreCase = true)) {
             partFile.delete()
             partUrlFile.delete()
@@ -256,18 +302,32 @@ class ModelPackManager(
                 JSONObject().apply {
                     put("url", sourceUrl)
                     put("downloadedAt", System.currentTimeMillis())
+                    put("modelFile", contentDir.listFiles()?.firstOrNull { it.isFile }?.name.orEmpty())
                 }.toString(),
             )
+        }
+    }
+
+    companion object {
+        private fun formatBytes(bytes: Long): String = when {
+            bytes >= 1_000_000_000L -> "%.2f GB".format(bytes / 1_000_000_000f)
+            bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000f)
+            bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000f)
+            else -> "$bytes B"
         }
     }
 }
 
 object ModelPackDefaults {
-    /**
-     * Ships empty on purpose: the converted v5/v5-MF ONNX pack does not exist upstream yet.
-     * Set this to the release asset / Hugging Face URL once a pack is published, or paste
-     * it in 設定 › モデルパック at runtime.
-     */
-    const val DEFAULT_URL: String = ""
-    const val PACK_LABEL: String = "Irodori-TTS v5-Small / v5-Small-MF (ONNX)"
+    /** Irodori-TTS v5-Small, Q8_0, published by sakasegawa for speech.cpp. */
+    const val DEFAULT_URL: String =
+        "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/main/Irodori-TTS-1.3B-v5-Q8_0.gguf"
+    const val DEFAULT_SHA256: String =
+        "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7"
+    const val EXPECTED_BYTES: Long = 1_658_369_632L
+    const val PACK_LABEL: String = "Irodori-TTS v5-Small GGUF (speech.cpp / Q8_0)"
+    const val LICENSE: String = "MIT（Irodori-TTS v5-Small / speech.cpp）"
+
+    fun expectedBytesFor(url: String): Long =
+        if (url.trim() == DEFAULT_URL) EXPECTED_BYTES else 0L
 }

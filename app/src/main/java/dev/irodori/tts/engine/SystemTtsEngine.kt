@@ -18,7 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Guaranteed audio path: Android's on-device TTS writes a WAV file.
  *
- * This is what makes the app usable before the Irodori ONNX pack exists. It is always
+ * This is what makes the app usable before the Irodori GGUF model exists. It is always
  * reported as a stub in the UI.
  */
 class SystemTtsEngine(private val context: Context) : TtsEngine {

@@ -1,17 +1,18 @@
-# Irodori TTS for Android（Liquid Glass UI / スタブ版）
+# Irodori TTS for Android（Liquid Glass UI / speech.cpp CPU版）
 
-Irodori-TTS v5（最終的には v5-Small-MF）を Android 上で動かすためのアプリの**骨格**です。
-推論エンジンはまだ接続しておらず、**生成音声は端末内蔵の TTS** で作られます。
-UI・参照音声の選択/録音・タグ入力・キャプション・履歴・モデルパックのダウンロード管理は
-本実装にそのまま使える形で入っています。
+Irodori-TTS v5-Small を **speech.cpp（CPU / Android ARM64）** で動かすための Android アプリです。
+GGUF モデルを初回にダウンロードし、端末内で推論します。GPU（Vulkan/CUDA/Metal）は使いません。
+UI・参照音声の選択/録音・タグ入力・キャプション・履歴・モデル管理は既存の画面を維持しています。
 
 - minSdk 29 / targetSdk 36 / compileSdk 37.1
 - Jetpack Compose + Material3（Material 3 Expressive 風）、日本語 UI
 - Liquid Glass（Haze 1.3.0）・ミニプレイヤー・Now Playing・グローバル/本文内タグ
 - Material You（Android 12+）/ ライト / ダーク / AMOLED のテーマ切替
-- ONNX Runtime Android は依存だけ追加済み（まだ未使用）
+- speech.cpp 0.15.0 を git submodule で固定（ggml も固定）
+- モデルは APK に同梱せず、設定画面から 1.66 GB の GGUF を取得
+- 既存の ONNX Runtime 依存とスタブ／端末TTSはフォールバックとして残置
 - `largeHeap=true`
-- ライセンス: MIT（アプリ本体）。モデルは `Aratako/Irodori-TTS-v5-Small`（MIT）
+- ライセンス: アプリ本体 MIT、speech.cpp MIT、モデル MIT（詳細は「倫理・ライセンス」）
 
 ---
 
@@ -24,22 +25,24 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 | スコープタグ（`<whisper>…</whisper>`） | 動作（選択範囲を囲む / 空ならカーソルを内側に） |
 | 本文内タグ（角括弧 / スコープ） | 動作（カーソル位置・選択範囲・下の連動チップから削除） |
 | 自由タグ入力ダイアログ | 動作 |
-| Voice Caption / Style Caption | 入力・保存は動作（音声には未反映） |
-| 参照音声：ファイル選択 | 動作（アプリ内にコピー） |
+| Voice Caption / Style Caption | speech.cpp の `voice_caption` / `instructions` に渡す |
+| 参照音声：ファイル選択 | 動作（アプリ内にコピーし、16-bit mono WAV に変換） |
 | 参照音声：録音（最大120秒） | 動作（AAC / 48 kHz / mono） |
 | 参照音声：プレビュー再生・クリア | 動作 |
-| 生成（進捗・ステージ表示・キャンセル） | スタブとして動作 |
+| 参照音声を話者条件に使用 | 動作（`speech_voice_add`、最大120秒） |
+| 生成（進捗・ステージ表示・キャンセル） | speech.cpp のCPU推論で動作 |
 | 生成結果の再生 / WAV保存 | 動作（`Music/IrodoriTTS/`） |
 | ミニプレイヤー / Now Playing | 動作（波形・シーク・前後移動・保存・削除） |
 | 履歴（最大100件、再生・保存・削除・復元） | 動作（行タップで再生 / ⋮ メニュー） |
-| 設定（ステップ数・CFG・長さ倍率・シード） | 動作（保存される。まだ推論には未使用） |
+| 設定（ステップ数・CFG・長さ倍率・シード） | 動作（speech.cpp のリクエストへ反映） |
 | テーマ（システム / ライト / ダーク / AMOLED） | 動作（Android 12+ は Material You） |
-| モデルパックのダウンロード | 動作（URL未設定。再開・SHA-256・ZIP展開対応） |
-| 端末TTSフォールバック | 動作 |
-| **Irodori モデルによる推論** | **未実装（スタブ）** |
+| モデル（GGUF）のダウンロード | 動作（Range再開・サイズ/SHA-256検証・空き容量確認） |
+| 端末TTS / スタブへのフォールバック | 動作 |
+| **Irodori モデルによる推論** | **実装済み（CPU / ネイティブ検証済み）** |
 
-> **重要:** このビルドの音声は Irodori モデルの声ではありません。
-> 端末の「テキスト読み上げ」の声を WAV に書き出しています。生成結果と履歴には「スタブ」と表示されます。
+> **検証範囲:** aarch64 の Termux 上でネイティブライブラリをビルドし、実際の GGUF で
+> 音声生成・参照音声・Voice Caption・キャンセルまで確認しました。APK を実機へインストールしての
+> UI 操作、RAM 使用量、発熱、生成時間はまだ検証していません。
 
 ---
 
@@ -90,9 +93,9 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 
 ### 設定タブ
 - 外観: システム / ライト / ダーク / AMOLED（保存される）
-- 推論エンジン: 自動 / スタブ固定 / 端末TTS固定
-- モデルパック: 配布元URL、SHA-256（任意）、進捗、キャンセル、削除、再確認
-- 生成パラメータ（仮）: ステップ数、CFG text/voice/style/tag、長さ倍率、シード
+- 推論エンジン: 自動 / speech.cpp固定 / スタブ固定 / 端末TTS固定
+- モデル（GGUF）: 配布元URL、SHA-256、進捗、キャンセル、削除、再確認
+- 生成パラメータ: ステップ数、CFG text/voice/style/tag、長さ倍率、シード
 - このアプリについて（モデル・ライセンス・倫理上の注意）
 
 ---
@@ -144,20 +147,31 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 
 - JDK 21
 - Android SDK: `platforms;android-37.1`, `build-tools;37.0.0`
-- `./gradlew testDebugUnitTest`（タグパーサ）
+- NDK `27.2.12479018` と CMake `3.22.1` を固定インストール
+- `submodules: recursive` で speech.cpp / ggml を取得
+- Gradle / `app/.cxx` のキャッシュ
+- `./gradlew testDebugUnitTest`（タグパーサ + WAVヘッダ + GGUFメタデータ）
 - `./gradlew assembleDebug` と `assembleRelease`
+- APK 内の `lib/arm64-v8a/libirodori_speech.so` を検証
+- 失敗時は native / Gradle ログを Artifacts に保存
 - APK を Artifacts にアップロード
 
 ### ローカル
-必要なもの: JDK 21、Android SDK（`platforms;android-37.1` / `build-tools;37.0.0`）、`local.properties` の `sdk.dir`。
+必要なもの: JDK 21、Android SDK、NDK `27.2.12479018`、CMake `3.22.1`、`local.properties` の `sdk.dir`。
+submodule を取得してからビルドします。
 
 ```bash
+git submodule update --init --recursive
 ./gradlew assembleDebug
 # app/build/outputs/apk/debug/app-debug.apk
 ```
 
 release ビルドは debug キーで署名されます。配布用に差し替える場合は
 `app/build.gradle.kts` の `signingConfig` を自分の keystore に変更してください。
+
+> x86_64 ホスト（通常の PC）では Android 用 NDK のビルドが可能です。
+> aarch64 の Termux では SDK 同梱の CMake/NDK が x86_64 実行ファイルのため、
+> そのままでは APK の native ビルドはできません。CI を正としています。
 
 ---
 
@@ -172,12 +186,13 @@ release ビルドは debug キーで署名されます。配布用に差し替�
 4. Style Caption（例: `穏やかに、ゆっくりと話す`）を必要なら入力
 5. 「音声を生成」→ 完了後に再生 / WAV保存
 
-> 現状はスタブなので、タグ・キャプション・参照音声は音声に反映されません。
-> 端末TTSはタグを除去して読み上げます。
+> GGUF が未取得のときは端末TTS／スタブにフォールバックします。設定 › モデル（GGUF）から
+> 約1.66 GB を取得すると、自動で speech.cpp（CPU）に切り替わります。
 
 ### 保存先
 WAV は `Music/IrodoriTTS/` に保存されます（MediaStore 経由）。
-履歴の音声はアプリ内部（`files/out/`）、参照音声は `files/ref/` にあります。
+履歴の音声はアプリ内部（`files/generated/`）、参照音声は `files/ref/`、
+GGUF は `files/packs/content/` にあります。
 
 ---
 
@@ -190,7 +205,7 @@ app/src/main/java/dev/irodori/tts/
 ├── core/
 │   ├── AppContainer.kt        プロセス内シングルトン
 │   ├── SettingsRepository.kt  SharedPreferences + StateFlow（生成パラメータ、エンジン、パックURL）
-│   ├── ModelPackManager.kt    DL（Range再開 / SHA-256 / ZIP展開 / 進捗）
+│   ├── ModelPackManager.kt    GGUFのDL（Range再開 / SHA-256 / サイズ・空き容量 / 進捗）
 │   ├── HistoryRepository.kt   history.json（最大100件、グローバルタグ/生成パラメータ）
 │   ├── TagParser.kt           グローバル/本文内タグの解析・削除・直列化
 │   ├── AudioPlayer.kt         MediaPlayer + AudioFocus ラッパ（アプリ全体で1つ）
@@ -201,7 +216,10 @@ app/src/main/java/dev/irodori/tts/
 │   ├── TtsEngine.kt           インターフェース + リクエスト/結果の型
 │   ├── SystemTtsEngine.kt     端末TTS → WAV（フォールバック）
 │   ├── StubIrodoriEngine.kt   工程を模擬 → 端末TTSで音声
-│   └── EngineProvider.kt      設定とパック状態からエンジンを選択
+│   ├── SpeechCppIrodoriEngine.kt  speech.cpp の実行・参照音声・WAV書き出し
+│   ├── SpeechCppNative.kt     JNI宣言・状態名・エラーメッセージ
+│   ├── AudioPcm.kt            参照音声のWAV/MediaCodecデコード + 16-bit WAV
+│   └── EngineProvider.kt      設定とGGUF状態からエンジンを選択
 ├── vm/                        Generation / History / Settings / Player の ViewModel
 └── ui/
     ├── AppRoot.kt             タブ・ミニプレイヤー・Now Playing・Snackbar
@@ -209,6 +227,11 @@ app/src/main/java/dev/irodori/tts/
     ├── components/            Glass部品・波形・ステッパー・タブバー・プレイヤー・スクロール連動
     ├── theme/                 ThemeMode・動的カラー・AMOLED・DesignTokens
     └── TagCatalog.kt          タグ定義
+
+app/src/main/cpp/
+├── CMakeLists.txt             CPU-only speech.cpp / JNI のビルド
+├── jni/speech_jni.cpp         モデル・生成・進捗・音声・キャンセルのJNI
+└── speech.cpp/                upstream submodule（ggml も nested submodule）
 ```
 
 `AudioPlayer` はキューと再生位置を持つ `StateFlow<PlaybackState>` を公開し、
@@ -217,93 +240,99 @@ app/src/main/java/dev/irodori/tts/
 再生完了時は自動次送りをせず、同じ項目の再生ボタンで先頭から再生し直します。
 履歴の削除時は再生キューからも該当項目を除去し、再生中の項目を消した場合は停止します。
 
-### エンジンの差し替えポイント（ONNX 実装時）
+### speech.cpp エンジン
 
-1. `TtsEngine` を実装した `OnnxIrodoriEngine` を作る
+`SpeechCppIrodoriEngine` は `TtsEngine` を実装し、`EngineProvider` から選択されます。
+UI 側はエンジンの違いを知りません。
 
-```kotlin
-class OnnxIrodoriEngine(context: Context, packRoot: File) : TtsEngine {
-    override val id = "irodori-v5-onnx"
-    override val label = "Irodori v5 (ONNX)"
-    override val isStub = false
+1. 設定 › モデル（GGUF）で約1.66 GB の `Irodori-TTS-1.3B-v5-Q8_0.gguf` を取得
+2. `ModelPackManager` が `files/packs/content/` に配置し、サイズと SHA-256 を検証
+3. `GenerationViewModel` → `SpeechCppIrodoriEngine.synthesize()`
+4. 初回だけ `speech_model_load()`。以降はハンドルを再利用
+5. 参照音声があれば `AudioPcm` で 16-bit mono WAV に変換し、`speech_voice_add()`
+6. `speech_synthesize()` の音声コールバックが float チャンクを返す
+7. Kotlin 側で 48 kHz mono WAV として `files/generated/` に書き出す
+8. 履歴・ミニプレイヤー・Now Playing・MediaStore 保存は既存経路をそのまま使用
 
-    override suspend fun isReady(): Boolean = /* manifest / セッション確認 */
+JNI は `speech_model_load` / `speech_request_new` / `speech_request_set_*` /
+`speech_request_set_progress` / `speech_synthesize` / `speech_request_cancel` /
+`speech_model_free` をラップしています。C++ 例外は JNI 境界を越えません。
+モデル読み込みと生成は IO スレッドで実行し、`cancel()` は実行中の
+`speech_request_cancel()` を呼びます。アンロードは生成終了を待ってから
+`speech_model_free()` します。
 
-    override suspend fun synthesize(
-        request: SynthesisRequest,
-        onProgress: (Float, String) -> Unit,
-    ): SynthesisResult {
-        // request.text / voiceCaption / styleCaption / referenceAudio / params
-        // → 48 kHz mono WAV を files/out/ に書き出して返す
-    }
-}
-```
+| UI の値 | speech.cpp オプション |
+| --- | --- |
+| テキスト + タグ | `text` |
+| Voice Caption | `voice=none` + `voice_caption` |
+| 参照音声 | `voice=<登録名>`（`cfg_scale_speaker` を使用） |
+| Style Caption | `instructions` |
+| ステップ数 | `steps` |
+| CFG text / voice / style / tag | `cfg_scale_text` / `cfg_scale_voice_caption` または `cfg_scale_speaker` / `cfg_scale_instructions` / `cfg_scale_tag` |
+| 長さ倍率 | `duration_scale` |
+| シード | `seed` |
 
-2. `EngineProvider.resolveNow()` でパックが `Ready` のときに返す
+参照音声と Voice Caption が同時にある場合は、v5 の制約に合わせて参照音声を優先し、
+`voice_caption` は送りません。参照音声なしで Voice Caption がある場合だけ
+`cfg_scale_voice_caption` を使います。
 
-```kotlin
-EngineMode.AUTO -> if (packs.state.value is PackState.Ready) {
-    OnnxIrodoriEngine(context, (packs.state.value as PackState.Ready).root)
-} else system
-```
+### native ビルド
 
-3. 設定値は `AppSettings.toGenerationParams()` で `GenerationParams` に渡っています。
-   ステップ数・CFG・長さ倍率・シードの追加は `TtsEngine.kt` と `SettingsRepository.kt` に集約。
+- `app/src/main/cpp/CMakeLists.txt` が `speech.cpp` を `EXCLUDE_FROM_ALL` で追加
+- ビルド対象は `irodori_speech` のみ（CLI・テスト・他ツールはビルドしない）
+- `GGML_NATIVE=OFF` / `GGML_OPENMP=OFF` / Vulkan・CUDA・Metal・SYCL・OpenCL・RPC・BLAS OFF
+- `arm64-v8a` は `GGML_CPU_ARM_ARCH=armv8-a` の単一バイナリ
+- `ANDROID_STL=c++_static`、`BUILD_SHARED_LIBS=OFF`
+- speech.cpp の upstream CMake は全モデルファミリを static library に含めるため、
+  APK の `.so` には Irodori 以外のエンジンコードもリンクされます（Phase 1 の既知事項）。
 
-`GenerationViewModel` は `Engines.resolve()` を呼ぶだけなので、画面側の変更は不要です。
+### モデル（GGUF）
 
-### モデルパック（提案フォーマット）
+- 配布元: [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF)
+- ファイル: `Irodori-TTS-1.3B-v5-Q8_0.gguf`
+- サイズ: `1,658,369,632` bytes
+- SHA-256: `b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7`
+- ライセンス: MIT（モデルカードに従う）
+- APK には同梱しません。設定画面から HTTPS で取得します。
 
-設定タブで zip の URL を指定すると、`files/packs/content/` に展開され、
-`ready.json` が書かれた時点で「準備完了」になります（SHA-256 は任意）。
-
-```
-manifest.json                 # version, sample_rate, files + sha256
-tokenizer.bin / tokenizer.json # Unigram（BOS "<s>" を手動付与）
-text_encoder.onnx             # int8 想定
-caption_backbone.onnx         # int8 + voice_head.onnx / style_head.onnx (fp32)
-duration_body.onnx            # fp32 + duration_heads.onnx
-dit.onnx                      # int8 想定
-decoder.onnx                  # fp32（conv は量子化しない）
-speaker_encoder.onnx          # 任意（参照音声の話者埋め込み）
-dacvae_encode.onnx            # 任意（参照音声の latent 化）
-```
-
-v5 の仕様メモ: latent 25 fps、出力 48 kHz、hop 1920、最大 1500 フレーム（60秒）、
-テキスト語彙 102400 + 14 スコープタグ、CFG 既定 text/voice 3.0・style/speaker/tag 5.0。
-v5 フルは 40 ステップ + CFG が現実的でないため、端末では **v5-Small-MF（4ステップ / CFGなし）** を
-第一目標にしています（UI の既定ステップは 12。MF パックに合わせて 4 に変更可能）。
-
-`ModelPackManager` は単一ファイルのパック（`.onnx` 1個など）も扱えます。
-URL の既定値は空です。`core/ModelPackManager.kt` の `ModelPackDefaults.DEFAULT_URL` を
-書き換えるか、設定画面で入力してください。
-
----
+`ModelPackManager` は `.gguf` を `files/packs/content/` に移動し、`ready.json` を書きます。
+途中ファイルは `files/packs/download.part` に残るため、再度ダウンロードすると Range で再開します。
+既定 URL ではサイズと SHA-256 を検証し、空き容量が不足する場合は開始前にエラーにします。
+ZIP パックの展開経路は旧 ONNX 資産との互換のために残しています。
 
 ## 既知の制限
 
-- **推論は未実装**。音声は端末TTS。Irodori の声・スタイル・参照音声は反映されません。
-- 参照音声はまだエンジンに渡していません（`SynthesisRequest.referenceAudio` に載せてあります）。
-- Voice Caption と参照音声の同時指定は v5 の仕様上できません（UI は両方入力を許しますが、
-  実装時にどちらを優先するか決める必要があります）。
+- **APK 実機での UI 操作は未検証**。ネイティブ層は aarch64 Termux 上で実 GGUF を使って
+  生成・参照音声・Voice Caption・キャンセルまで確認しましたが、APK のインストール、
+  RAM 使用量、発熱、連続生成、画面回転などは未確認です。
+- 初回生成時に 1.66 GB のモデルを読み込むため、数秒〜十数秒の待ちと大きなメモリを必要とします。
+  `largeHeap=true` を設定していますが、低メモリ端末では OS に終了される可能性があります。
+- CPU のみ（Vulkan/CUDA/Metal なし）。`arm64-v8a` は ARMv8-A の単一バイナリで、
+  dotprod/i8mm を必須にしていません。端末によっては生成が遅くなります。
+- UI の既定ステップは 12 です。この端末（Termux・4 threads・4 steps）では
+  3.32 秒の音声に約 28.6 秒かかりました。これは APK の実機性能ではありません。
+- 参照音声は最大120秒に切り詰め、16-bit mono WAV に変換してから使います。
+  参照音声と Voice Caption を同時に入力した場合は参照音声を優先します。
 - 生成中にアプリを離れると停止することがあります（フォアグラウンドサービス未実装）。
-- モデルパックのダウンロードも画面を離れると止まる場合があります。
+- モデルのダウンロードも画面を離れると止まる場合があります。再開は可能です。
 - HTTP（非HTTPS）のURLは Android の既定で拒否されます。HTTPS を使ってください。
 - 履歴は100件で古いものから消えます。音声ファイルは履歴削除時に消えます。
 - release APK は debug キー署名です。ストア配布には使わないでください。
-- 32bit ABI は同梱していません。
-- 端末に日本語のTTS音声データが無い場合、生成はエラーになります（端末設定 › テキスト読み上げ）。
+- 32bit ABI は同梱していません。`arm64-v8a` と `x86_64` のみです。
+- 端末TTSフォールバックは端末に日本語のTTS音声データが必要です。
 - ガラスのブラーは API 31 未満ではスクリム表示になります（Haze の仕様）。
 - Now Playing の背景色は履歴IDから決まる疑似カラーで、実際の波形解析ではありません。
 - ミニプレイヤー / Now Playing はフォアグラウンドサービスではないため、プロセス終了で止まります。
-- Material Icons Extended を同梱するため APK サイズが大きめです。
-
----
+- ONNX Runtime 依存は残していますが、現行の Irodori 推論には使っていません。
+- speech.cpp の upstream CMake の都合で、APK には Irodori 以外のモデルファミリの
+  コードも静的リンクされます。CLI は含まれません。
 
 ## 倫理・ライセンス
 
-- アプリコード: MIT（`LICENSE`）
-- モデル: [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)（MIT）
+- アプリコード: MIT（`LICENSE`、第三者表記は `THIRD_PARTY_NOTICES.md`）
+- 推論: [speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT、固定版 0.15.0 / commit `2ed21e9`）
+- GGUF: [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF)（MIT）
+- 元モデル: [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)（MIT）
 - コーデック: `Aratako/Semantic-DACVAE-Japanese-32dim`
 
 声の複製（ボイスクローン）は、**本人の明確な同意がある音声のみ**に使用してください。
