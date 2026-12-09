@@ -283,6 +283,7 @@ JNI は `speech_model_load` / `speech_request_new` / `speech_request_set_*` /
 - `GGML_NATIVE=OFF` / `GGML_OPENMP=OFF` / Vulkan・CUDA・Metal・SYCL・OpenCL・RPC・BLAS OFF
 - `arm64-v8a` は `GGML_CPU_ARM_ARCH=armv8-a` の単一バイナリ
 - `ANDROID_STL=c++_static`、`BUILD_SHARED_LIBS=OFF`
+- `libirodori_speech.so` は 16 KB ページ対応（`-Wl,-z,max-page-size=16384`）
 - speech.cpp の upstream CMake は全モデルファミリを static library に含めるため、
   APK の `.so` には Irodori 以外のエンジンコードもリンクされます（Phase 1 の既知事項）。
 

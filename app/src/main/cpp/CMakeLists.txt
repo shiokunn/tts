@@ -48,3 +48,11 @@ target_compile_features(irodori_speech PRIVATE cxx_std_17)
 target_compile_options(irodori_speech PRIVATE
     -fvisibility=hidden
 )
+
+# Android 15/16 devices can use 16 KB pages. Linking with a 16 KB maximum page size
+# keeps this library loadable there while remaining compatible with 4 KB devices.
+if (ANDROID)
+    target_link_options(irodori_speech PRIVATE
+        "-Wl,-z,max-page-size=16384"
+    )
+endif()
