@@ -43,11 +43,11 @@ Updated: 2026-12-09
   - Verification: `:app:compileDebugKotlin` passed; 7 tests passed manually; CI run 48270412956 passed unit tests, debug APK, and release APK.
 - [x] Phase 9: v0.2.1 bottom UI / insets / Now Playing / tag audit
   - Implementation: replaced the Generate action bar's fixed 156/176 dp reserve with its measured height plus a 20 dp gap; passed IME visibility from AppRoot so consumed insets cannot disable the keyboard branch; kept the system navigation-bar inset as a floor whenever the bottom bar is hidden; added stable occurrence keys and numbered TalkBack descriptions for duplicate inline tags; revalidated inline removals against current text to reject stale duplicate-tag ranges; made the Now Playing gradient sit on an opaque base and removed the obscured tab UI from TalkBack semantics.
-  - Verification: `:app:compileDebugKotlin` passed. Expanded TagParserTest to 12 tests; all passed manually via kotlinc + JUnitCore. Local Gradle unit-test/APK tasks remain blocked by x86_64 aapt2 on the aarch64 host; CI is authoritative.
+  - Verification: `:app:compileDebugKotlin` passed. Expanded TagParserTest to 12 tests; all passed manually via kotlinc + JUnitCore. Local Gradle unit-test/APK tasks remain blocked by x86_64 aapt2 on the aarch64 host; CI run 48279431050 passed all unit tests plus debug/release APK builds.
   - Tag audit: duplicate bracket tags and repeated/nested same-name scoped tags remove only the selected occurrence; scoped removal deletes only `<name>` / `</name>`; bracket and scoped tags coexist; unclosed, stray, crossing, and empty syntax is ignored without rewriting text; IME composition guard still blocks tag insertion/removal.
   - Reference-audio UI audit: file picker, recording, recording complete (selected clip), 120 s limit copy, and selected-clip preview/clear are present; ONNX wiring remains out of scope.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
-- Previous CI run 48167003101 (v0.1.x) succeeded. v0.2.0 CI run 48270412956 succeeded (unit tests + debug/release APKs).
+- Previous CI run 48167003101 (v0.1.x) succeeded. v0.2.0 CI run 48270412956 succeeded (unit tests + debug/release APKs). v0.2.1 CI run 48279431050 succeeded (12 unit tests + debug/release APKs).
