@@ -36,6 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -108,7 +112,45 @@ fun AppRoot() {
         closeNowPlaying()
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // When the bottom tabs are hidden by scrolling, tapping the lower part of the
+    // screen brings them back and floats a short guide up. The detector only observes
+    // (never consumes), so buttons/scrolls underneath keep working; a real scroll
+    // exceeds touch slop and is not mistaken for a tap.
+    val tapToRevealTabs = Modifier.pointerInput(bottomUiVisible, showNowPlaying, imeVisible) {
+        if (bottomUiVisible || showNowPlaying || imeVisible) return@pointerInput
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent(PointerEventPass.Main)
+                    .changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: continue
+                val downPosition = down.position
+                val downTime = down.uptimeMillis
+                var upPosition: Offset? = null
+                var upTime = 0L
+                var released = false
+                while (!released) {
+                    val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull()
+                    when {
+                        change == null -> released = true
+                        change.changedToUpIgnoreConsumed() -> {
+                            upPosition = change.position
+                            upTime = change.uptimeMillis
+                            released = true
+                        }
+                        !change.pressed -> released = true
+                    }
+                }
+                val up = upPosition ?: continue
+                val quickTap = upTime - downTime <= 300L
+                val stayedPut = (up - downPosition).getDistance() <= viewConfiguration.touchSlop
+                if (quickTap && stayedPut && up.y > size.height * 0.70f) {
+                    bottomUiVisible = true
+                    container.messages.show("下のタブを表示しました。下部をタップすると再表示できます")
+                }
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().then(tapToRevealTabs)) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
