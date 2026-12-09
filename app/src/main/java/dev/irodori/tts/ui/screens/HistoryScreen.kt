@@ -1,9 +1,7 @@
 package dev.irodori.tts.ui.screens
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,44 +24,46 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PlaybackState
+import dev.irodori.tts.ui.components.BottomBarScrollEffect
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
 import dev.irodori.tts.ui.components.GlassFab
@@ -76,19 +75,16 @@ import dev.irodori.tts.vm.HistoryViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     onGoToGenerate: () -> Unit,
-    onMiniPlayerVisibilityChange: (Boolean) -> Unit = {},
+    onRestoreEntry: (HistoryEntry) -> Unit,
+    onBottomUiVisibilityChange: (Boolean) -> Unit = {},
     bottomContentPadding: Dp = 0.dp,
     vm: HistoryViewModel = viewModel(),
 ) {
@@ -101,16 +97,19 @@ fun HistoryScreen(
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
     var confirmClear by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<HistoryEntry?>(null) }
+    var menuEntry by remember { mutableStateOf<HistoryEntry?>(null) }
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+
+    LaunchedEffect(entries.isEmpty()) {
+        if (entries.isEmpty()) onBottomUiVisibilityChange(true)
+    }
 
     val listState = rememberLazyListState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.lastScrolledBackward }
-            .distinctUntilChanged()
-            .collect { (scrolling, backward) ->
-                if (scrolling) onMiniPlayerVisibilityChange(backward)
-            }
-    }
+    BottomBarScrollEffect(
+        listState = listState,
+        onVisibilityChange = onBottomUiVisibilityChange,
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -122,7 +121,7 @@ fun HistoryScreen(
                     Column {
                         Text("履歴", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            text = "直近100件 ・ 再生と書き出し",
+                            text = "直近100件 ・ タップで再生",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.alpha(
@@ -168,13 +167,13 @@ fun HistoryScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "生成タブで音声を作ると、ここに並びます。",
+                            text = "生成した音声は、ここからいつでも聴き返せます。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         GlassButton(
                             label = "音声を生成する",
-                            icon = Icons.Rounded.PlayArrow,
+                            icon = Icons.Rounded.AutoAwesome,
                             accent = true,
                             onClick = onGoToGenerate,
                         )
@@ -194,28 +193,88 @@ fun HistoryScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
-                contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 30.dp + bottomContentPadding),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 0.dp,
+                    end = 16.dp,
+                    bottom = 30.dp + bottomContentPadding,
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item {
-                    Text(
-                        text = "右スワイプで再生 ・ 左スワイプで保存 / 削除",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    )
-                }
                 items(entries, key = { it.id }) { entry ->
-                    SwipeHistoryCard(
+                    HistoryCard(
                         entry = entry,
                         playing = isPlaying && currentTag == entry.id,
                         current = currentTag == entry.id,
                         playback = vm.playback,
                         onPlay = { vm.togglePlayback(entry) },
-                        onSave = { vm.save(entry) },
-                        onRequestDelete = { pendingDelete = entry },
+                        onMore = { menuEntry = entry },
                         modifier = Modifier.animateItem(),
                     )
                 }
+            }
+        }
+    }
+
+    menuEntry?.let { entry ->
+        ModalBottomSheet(
+            onDismissRequest = { menuEntry = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+                Text(
+                    text = entry.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+                Text(
+                    text = "${formatDate(entry.createdAt)} ・ ${formatClock(entry.durationMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                HistoryMenuAction(
+                    icon = if (isPlaying && currentTag == entry.id) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    title = if (isPlaying && currentTag == entry.id) "一時停止" else "再生",
+                    subtitle = "この音声を再生します",
+                    onClick = {
+                        vm.togglePlayback(entry)
+                        menuEntry = null
+                    },
+                )
+                HistoryMenuAction(
+                    icon = Icons.Rounded.Tune,
+                    title = "パラメータを復元",
+                    subtitle = "テキストとキャプションを生成画面へ戻します",
+                    onClick = {
+                        onRestoreEntry(entry)
+                        menuEntry = null
+                    },
+                )
+                HistoryMenuAction(
+                    icon = Icons.Rounded.Save,
+                    title = "WAVを保存",
+                    subtitle = "Music/IrodoriTTS に書き出します",
+                    onClick = {
+                        vm.save(entry)
+                        menuEntry = null
+                    },
+                )
+                HistoryMenuAction(
+                    icon = Icons.Rounded.Delete,
+                    title = "履歴から削除",
+                    subtitle = "音声ファイルもこの端末から削除します",
+                    destructive = true,
+                    onClick = {
+                        menuEntry = null
+                        pendingDelete = entry
+                    },
+                )
             }
         }
     }
@@ -267,14 +326,51 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun SwipeHistoryCard(
+private fun HistoryMenuAction(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    destructive: Boolean = false,
+) {
+    val tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tint,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryCard(
     entry: HistoryEntry,
     playing: Boolean,
     current: Boolean,
-    playback: StateFlow<PlaybackState>,
+    playback: kotlinx.coroutines.flow.StateFlow<PlaybackState>,
     onPlay: () -> Unit,
-    onSave: () -> Unit,
-    onRequestDelete: () -> Unit,
+    onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val progressFlow = remember(playback, current) {
@@ -285,237 +381,108 @@ private fun SwipeHistoryCard(
         }
     }
     val progress by progressFlow.collectAsStateWithLifecycle(initialValue = 0f)
-    val density = LocalDensity.current
-    val actionWidthPx = with(density) { 150.dp.toPx() }
-    val playThresholdPx = with(density) { 58.dp.toPx() }
-    val maxRightPx = with(density) { 84.dp.toPx() }
-    val offsetX = remember(entry.id) { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    val shape = RoundedCornerShape(24.dp)
 
-    Box(modifier.fillMaxWidth().clip(shape)) {
-        // Right-side actions: revealed by swiping left.
-        Row(
-            modifier = Modifier.matchParentSize(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            ActionPane(
-                label = "保存",
-                icon = Icons.Rounded.Save,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
-                    ),
-                ),
-                modifier = Modifier.width(75.dp),
-                onClick = {
-                    scope.launch { offsetX.animateTo(0f) }
-                    onSave()
-                },
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "再生", onClick = onPlay),
+        strong = true,
+        padding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MiniWaveBadge(
+                seed = entry.id.hashCode(),
+                playing = playing,
+                modifier = Modifier.size(46.dp),
             )
-            ActionPane(
-                label = "削除",
-                icon = Icons.Rounded.Delete,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.65f),
-                    ),
-                ),
-                modifier = Modifier.width(75.dp),
-                onClick = {
-                    scope.launch { offsetX.animateTo(0f) }
-                    onRequestDelete()
-                },
-            )
-        }
-
-        // Left-side play hint: revealed by swiping right.
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.05f),
-                        ),
-                    ),
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = entry.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                .padding(start = 20.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("再生", color = Color.White, style = MaterialTheme.typography.labelMedium)
-            }
-        }
-
-        GlassCard(
-            modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(entry.id) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            scope.launch {
-                                when {
-                                    offsetX.value > playThresholdPx -> {
-                                        onPlay()
-                                        offsetX.animateTo(0f)
-                                    }
-
-                                    offsetX.value < -actionWidthPx / 2f -> {
-                                        offsetX.animateTo(-actionWidthPx)
-                                    }
-
-                                    else -> offsetX.animateTo(0f)
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { offsetX.animateTo(0f) }
-                        },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        scope.launch {
-                            offsetX.snapTo(
-                                (offsetX.value + dragAmount)
-                                    .coerceIn(-actionWidthPx, maxRightPx),
-                            )
-                        }
-                    }
-                }
-                .clickable {
-                    if (offsetX.value < -12f) {
-                        scope.launch { offsetX.animateTo(0f) }
-                    } else {
-                        onPlay()
-                    }
-                },
-            strong = true,
-            padding = PaddingValues(14.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MiniWaveBadge(
-                    seed = entry.id.hashCode(),
-                    playing = playing,
-                    modifier = Modifier.size(46.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassPill(text = if (entry.isStub) "スタブ" else "Irodori")
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        text = entry.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
+                        text = "${formatDate(entry.createdAt)} ・ ${formatClock(entry.durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlassPill(text = if (entry.isStub) "スタブ" else "Irodori")
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = "${formatDate(entry.createdAt)} ・ ${formatClock(entry.durationMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                }
+                val detail = buildString {
+                    if (entry.voiceCaption.isNotBlank()) append("Voice: ${entry.voiceCaption}")
+                    if (entry.styleCaption.isNotBlank()) {
+                        if (isNotEmpty()) append("  /  ")
+                        append("Style: ${entry.styleCaption}")
                     }
-                    val detail = buildString {
-                        if (entry.voiceCaption.isNotBlank()) append("Voice: ${entry.voiceCaption}")
-                        if (entry.styleCaption.isNotBlank()) {
-                            if (isNotEmpty()) append("  /  ")
-                            append("Style: ${entry.styleCaption}")
-                        }
-                        if (entry.referenceName != null) {
-                            if (isNotEmpty()) append("  /  ")
-                            append("参照: ${entry.referenceName}")
-                        }
+                    if (entry.globalTags.isNotEmpty()) {
+                        if (isNotEmpty()) append("  /  ")
+                        append(entry.globalTags.joinToString(" ") { "[$it]" })
                     }
-                    if (detail.isNotBlank()) {
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (entry.referenceName != null) {
+                        if (isNotEmpty()) append("  /  ")
+                        append("参照: ${entry.referenceName}")
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(
                         icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playing) "一時停止" else "再生",
                         onClick = onPlay,
                         active = playing,
                     )
-                    if (current) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "その他の操作",
+                        onClick = onMore,
+                    )
+                }
+                if (current) {
+                    Box(
+                        Modifier
+                            .padding(top = 2.dp)
+                            .width(40.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    ) {
                         Box(
                             Modifier
-                                .padding(top = 6.dp)
-                                .width(40.dp)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                    .fillMaxHeight()
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.tertiary,
-                                            ),
+                                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.tertiary,
                                         ),
                                     ),
-                            )
-                        }
+                                ),
+                        )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ActionPane(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    brush: Brush,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .background(brush)
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-        )
     }
 }
 

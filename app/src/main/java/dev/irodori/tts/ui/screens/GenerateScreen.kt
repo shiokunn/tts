@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
@@ -39,14 +40,13 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,14 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +71,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.irodori.tts.core.AppSettings
+import dev.irodori.tts.core.TagParser
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.ui.TagCatalog
 import dev.irodori.tts.ui.components.GlassButton
@@ -81,6 +79,7 @@ import dev.irodori.tts.ui.components.GlassCard
 import dev.irodori.tts.ui.components.GlassChip
 import dev.irodori.tts.ui.components.GlassIconButton
 import dev.irodori.tts.ui.components.GlassPill
+import dev.irodori.tts.ui.components.BottomBarScrollEffect
 import dev.irodori.tts.ui.components.GlassTextArea
 import dev.irodori.tts.ui.components.GlassTextField
 import dev.irodori.tts.ui.components.LiquidButtonState
@@ -104,7 +103,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GenerateScreen(
     onOpenSettings: () -> Unit,
-    onMiniPlayerVisibilityChange: (Boolean) -> Unit = {},
+    onBottomUiVisibilityChange: (Boolean) -> Unit = {},
     bottomContentPadding: Dp = 0.dp,
     vm: GenerationViewModel = viewModel(),
 ) {
@@ -119,10 +118,13 @@ fun GenerateScreen(
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val inlineTags = remember(ui.text.text) { TagParser.parse(ui.text.text) }
 
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
     var showTagHelp by rememberSaveable { mutableStateOf(false) }
     var tagDraft by rememberSaveable { mutableStateOf("") }
+    var showGlobalTagDialog by rememberSaveable { mutableStateOf(false) }
+    var globalTagDraft by rememberSaveable { mutableStateOf("") }
     var activeTag by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeTag) {
         if (activeTag != null) {
@@ -148,34 +150,18 @@ fun GenerateScreen(
     val listState = rememberLazyListState()
     val pagerState = rememberPagerState(pageCount = { 3 })
     val pagerScope = rememberCoroutineScope()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.lastScrolledBackward }
-            .distinctUntilChanged()
-            .collect { (scrolling, backward) ->
-                if (scrolling) onMiniPlayerVisibilityChange(backward)
-            }
-    }
+    BottomBarScrollEffect(
+        listState = listState,
+        onVisibilityChange = onBottomUiVisibilityChange,
+    )
 
     androidx.compose.material3.Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            LargeTopAppBar(
-                title = {
-                    Column {
-                        Text("音声生成", style = MaterialTheme.typography.headlineMedium)
-                        Text(
-                            text = "Irodori-TTS v5 ・ 音声を作る",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.alpha(
-                                (1f - scrollBehavior.state.collapsedFraction * 1.4f).coerceIn(0f, 1f),
-                            ),
-                        )
-                    }
-                },
+            TopAppBar(
+                title = {},
                 actions = {
                     GlassIconButton(
                         icon = Icons.Rounded.Tune,
@@ -188,7 +174,6 @@ fun GenerateScreen(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent,
                 ),
-                scrollBehavior = scrollBehavior,
             )
         },
     ) { padding ->
@@ -199,9 +184,7 @@ fun GenerateScreen(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     top = 2.dp,
@@ -253,12 +236,76 @@ fun GenerateScreen(
                             }
                         }
 
-                        SectionLabel("QUICK TAGS")
+                        if (inlineTags.isNotEmpty()) {
+                            SectionLabel("本文内タグ")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                inlineTags.forEach { tag ->
+                                    GlassChip(
+                                        label = if (tag.scoped) "<${tag.label}>" else "[${tag.label}]",
+                                        selected = true,
+                                        onClick = {},
+                                        onRemove = { vm.removeInlineTag(tag) },
+                                        removeContentDescription = "本文内タグを削除",
+                                    )
+                                }
+                            }
+                        }
+
+                        SectionLabel("グローバルタグ")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            TagCatalog.quickTags.forEach { tag ->
+                            TagCatalog.quickTags.filterNot { it.inlineOnly }.forEach { tag ->
+                                val snippet = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.snippet
+                                val selected = snippet in ui.globalTags
+                                GlassChip(
+                                    label = tag.label,
+                                    selected = selected,
+                                    onClick = {
+                                        activeTag = tag.label
+                                        vm.toggleGlobalTag(snippet)
+                                    },
+                                    onRemove = if (selected) {
+                                        { vm.removeGlobalTag(snippet) }
+                                    } else {
+                                        null
+                                    },
+                                    removeContentDescription = "グローバルタグを削除",
+                                )
+                            }
+                            val known = TagCatalog.quickTags
+                                .filterNot { it.inlineOnly }
+                                .mapNotNull { TagParser.normalizeGlobalTag(it.snippet) }
+                                .toSet()
+                            ui.globalTags.filterNot { it in known }.forEach { snippet ->
+                                GlassChip(
+                                    label = snippet,
+                                    selected = true,
+                                    onClick = {},
+                                    onRemove = { vm.removeGlobalTag(snippet) },
+                                    removeContentDescription = "グローバルタグを削除",
+                                )
+                            }
+                            GlassChip(
+                                label = "＋追加",
+                                selected = false,
+                                onClick = {
+                                    globalTagDraft = ""
+                                    showGlobalTagDialog = true
+                                },
+                            )
+                        }
+
+                        SectionLabel("本文内クイックタグ")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TagCatalog.quickTags.filter { it.inlineOnly }.forEach { tag ->
                                 GlassChip(
                                     label = tag.label,
                                     selected = activeTag == tag.label,
@@ -270,7 +317,7 @@ fun GenerateScreen(
                             }
                         }
 
-                        SectionLabel("SCOPE TAGS")
+                        SectionLabel("本文内スコープタグ")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -509,6 +556,42 @@ fun GenerateScreen(
         )
     }
 
+    if (showGlobalTagDialog) {
+        AlertDialog(
+            onDismissRequest = { showGlobalTagDialog = false },
+            title = { Text("グローバルタグを追加") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassTextField(
+                        value = globalTagDraft,
+                        onValueChange = { globalTagDraft = it },
+                        placeholder = "calm, measured narration",
+                        label = "タグ（英語推奨）",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    )
+                    Text(
+                        text = "本文全体に適用され、生成時に本文の先頭へ [ ] として渡されます。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = globalTagDraft.trim().trim('[', ']', ' ', '　')
+                        if (cleaned.isNotEmpty()) vm.addGlobalTag(cleaned)
+                        globalTagDraft = ""
+                        showGlobalTagDialog = false
+                    },
+                ) { Text("追加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGlobalTagDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
     if (showTagHelp) {
         AlertDialog(
             onDismissRequest = { showTagHelp = false },
@@ -591,7 +674,7 @@ private fun EngineGlassCard(
     onOpenSettings: () -> Unit,
 ) {
     GlassCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.Top) {
             Box(
                 modifier = Modifier
                     .size(38.dp)
@@ -617,11 +700,10 @@ private fun EngineGlassCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
+                // Engine and model names must remain readable; never ellipsize them.
                 Text(
                     text = engineLabel,
                     style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = if (packReady) "モデルパック準備済み" else "モデルパック未準備",
@@ -629,15 +711,22 @@ private fun EngineGlassCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            GlassPill(text = if (isStub) "スタブ" else "Irodori", accent = !isStub)
-            Spacer(Modifier.width(4.dp))
-            TextButton(onClick = onOpenSettings) { Text("設定") }
         }
+        Spacer(Modifier.height(8.dp))
         Text(
             text = engineDetail,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassPill(text = if (isStub) "スタブ" else "Irodori", accent = !isStub)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onOpenSettings) { Text("設定") }
+        }
     }
 }
 

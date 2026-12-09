@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,12 +37,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -96,7 +100,9 @@ fun NowPlayingScreen(
         lightness = if (dark) 0.4f else 0.58f,
     )
     var confirmDelete by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     val textScroll = rememberScrollState()
+    val contentScroll = rememberScrollState()
 
     Box(
         modifier = modifier
@@ -123,154 +129,173 @@ fun NowPlayingScreen(
             )
         }
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                GlassIconButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "プレイヤーを閉じる",
-                    onClick = onClose,
-                )
-                Spacer(Modifier.weight(1f))
-                GlassPill(
-                    text = "合成音声",
-                    accent = false,
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Box(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(scheme.onSurface.copy(alpha = 0.24f)),
-            )
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                var dragTotal by remember { mutableFloatStateOf(0f) }
-                Box(
-                    modifier = Modifier
-                        .size(290.dp)
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onVerticalDrag = { change, amount ->
-                                    change.consume()
-                                    dragTotal += amount
-                                },
-                                onDragEnd = {
-                                    if (dragTotal > 90f) onClose()
-                                    dragTotal = 0f
-                                },
-                                onDragCancel = { dragTotal = 0f },
-                            )
-                        },
-                ) {
-                    CircularWaveform(
-                        seed = seed,
-                        playing = state.playing,
-                        modifier = Modifier.fillMaxSize(),
-                        color = accent,
+            val discSize = minOf(maxWidth * 0.78f, 290.dp)
+            Column(Modifier.fillMaxSize()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "プレイヤーを閉じる",
+                        onClick = onClose,
                     )
-                    if (state.canSkip) {
-                        GlassPill(
-                            text = "${state.queueIndex + 1} / ${state.queueSize}",
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                    Spacer(Modifier.weight(1f))
+                    GlassIconButton(
+                        icon = Icons.Rounded.Save,
+                        contentDescription = "WAVを保存",
+                        onClick = onSave,
+                    )
+                    Box {
+                        GlassIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "その他の操作",
+                            onClick = { menuOpen = true },
                         )
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("履歴から削除") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    confirmDelete = true
+                                },
+                            )
+                        }
                     }
                 }
-            }
 
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 132.dp)
-                    .verticalScroll(textScroll),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "${item.subtitle} ・ ${formatClock(state.durationMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(scheme.onSurface.copy(alpha = 0.24f)),
+                )
 
-            Spacer(Modifier.height(10.dp))
-            WaveSeekBar(
-                progress = state.progress,
-                onSeek = { fraction ->
-                    if (state.durationMs > 0) onSeek((fraction * state.durationMs).toLong())
-                },
-                playing = state.playing,
-                accent = accent,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = formatClock(state.positionMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatClock(state.durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(contentScroll),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        var dragTotal by remember { mutableFloatStateOf(0f) }
+                        Box(
+                            modifier = Modifier
+                                .size(discSize)
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onVerticalDrag = { change, amount ->
+                                            change.consume()
+                                            dragTotal += amount
+                                        },
+                                        onDragEnd = {
+                                            if (dragTotal > 90f) onClose()
+                                            dragTotal = 0f
+                                        },
+                                        onDragCancel = { dragTotal = 0f },
+                                    )
+                                },
+                        ) {
+                            CircularWaveform(
+                                seed = seed,
+                                playing = state.playing,
+                                modifier = Modifier.fillMaxSize(),
+                                color = accent,
+                            )
+                            if (state.canSkip) {
+                                GlassPill(
+                                    text = "${state.queueIndex + 1} / ${state.queueSize}",
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                            }
+                        }
+                    }
 
-            Spacer(Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SkipButton(
-                    icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "前へ",
-                    enabled = state.canSkip,
-                    onClick = onPrevious,
-                )
-                LargePlayButton(playing = state.playing, onToggle = onToggle)
-                SkipButton(
-                    icon = Icons.Rounded.SkipNext,
-                    contentDescription = "次へ",
-                    enabled = state.canSkip,
-                    onClick = onNext,
-                )
-            }
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 132.dp)
+                            .verticalScroll(textScroll),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "${item.subtitle} ・ ${formatClock(state.durationMs)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
 
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                GlassButton(
-                    label = "WAVを保存",
-                    onClick = onSave,
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Save,
-                )
-                GlassButton(
-                    label = "削除",
-                    onClick = { confirmDelete = true },
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Delete,
-                )
+                    Spacer(Modifier.height(10.dp))
+                    WaveSeekBar(
+                        progress = state.progress,
+                        onSeek = { fraction ->
+                            if (state.durationMs > 0) onSeek((fraction * state.durationMs).toLong())
+                        },
+                        playing = state.playing,
+                        accent = accent,
+                        semanticsLabel = "再生位置 ${formatClock(state.positionMs)} / ${formatClock(state.durationMs)}",
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = formatClock(state.positionMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = formatClock(state.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkipButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "前へ",
+                            enabled = state.canSkip,
+                            onClick = onPrevious,
+                        )
+                        LargePlayButton(playing = state.playing, onToggle = onToggle)
+                        SkipButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "次へ",
+                            enabled = state.canSkip,
+                            onClick = onNext,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
             }
-            Spacer(Modifier.height(8.dp))
         }
     }
 

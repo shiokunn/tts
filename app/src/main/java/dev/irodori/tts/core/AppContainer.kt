@@ -10,6 +10,6 @@ class AppContainer(context: Context) {
     val settings = SettingsRepository(context)
     val packs = ModelPackManager(context, settings)
     val history = HistoryRepository(context)
-    val player = AudioPlayer(messages)
+    val player = AudioPlayer(context.applicationContext, messages)
     val engines = EngineProvider(context, settings, packs)
 }

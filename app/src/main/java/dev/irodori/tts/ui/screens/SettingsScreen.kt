@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
@@ -48,6 +49,7 @@ import dev.irodori.tts.core.EngineMode
 import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.ThemeMode
+import dev.irodori.tts.ui.components.BottomBarScrollEffect
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
 import dev.irodori.tts.ui.components.GlassChip
@@ -64,6 +66,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     bottomContentPadding: Dp = 0.dp,
+    onBottomUiVisibilityChange: (Boolean) -> Unit = {},
     vm: SettingsViewModel = viewModel(),
 ) {
     val settings by vm.state.collectAsStateWithLifecycle()
@@ -77,6 +80,11 @@ fun SettingsScreen(
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val listState = rememberLazyListState()
+    BottomBarScrollEffect(
+        listState = listState,
+        onVisibilityChange = onBottomUiVisibilityChange,
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -99,7 +107,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v0.1.0",
+                        text = "v0.2.0",
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -112,6 +120,7 @@ fun SettingsScreen(
         },
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -369,7 +378,7 @@ fun SettingsScreen(
                         },
                     )
                     Text(
-                        text = "Irodori TTS for Android 0.1.0（Liquid Glass UI / スタブ）",
+                        text = "Irodori TTS for Android 0.2.0（Liquid Glass UI / スタブ）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(

@@ -2,6 +2,7 @@ package dev.irodori.tts.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -81,7 +83,16 @@ fun LiquidGenerateButton(
             ),
         )
     }
-    val contentColor = if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.4f)
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.5f),
+        animationSpec = tween(180),
+        label = "liquidButtonContentColor",
+    )
+    val disabledScrim by animateFloatAsState(
+        targetValue = if (enabled) 0f else 0.42f,
+        animationSpec = tween(180),
+        label = "liquidButtonDisabledScrim",
+    )
     val clickable = enabled && state != LiquidButtonState.Generating
 
     Box(
@@ -100,6 +111,12 @@ fun LiquidGenerateButton(
                 onClick = onClick,
             ),
     ) {
+        // Keep the disabled state obvious without changing the liquid-glass palette.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(scheme.surface.copy(alpha = disabledScrim)),
+        )
         // Top gloss
         Box(
             Modifier
@@ -139,7 +156,7 @@ fun LiquidGenerateButton(
                         )
                         Spacer(Modifier.size(9.dp))
                         Text(
-                            text = "音声を生成",
+                            text = if (enabled) "音声を生成" else "テキストを入力してください",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = contentColor,
@@ -178,7 +195,7 @@ fun LiquidGenerateButton(
                         )
                         Spacer(Modifier.size(9.dp))
                         Text(
-                            text = "生成完了 ・ もう一度",
+                            text = if (enabled) "生成完了 ・ もう一度" else "テキストを入力してください",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = contentColor,

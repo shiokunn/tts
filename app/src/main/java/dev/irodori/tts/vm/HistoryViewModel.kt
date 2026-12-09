@@ -30,7 +30,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(entry: HistoryEntry) {
-        if (player.state.value.tag == entry.id) player.stop()
+        player.onHistoryRemoved(entry.id)
         viewModelScope.launch {
             history.delete(entry.id)
             messages.show("履歴を1件削除しました")

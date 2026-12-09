@@ -53,9 +53,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteCurrent() {
         val item = player.state.value.item ?: return
         val entry = history.entries.value.firstOrNull { it.id == item.tag }
-        player.stop()
+        player.onHistoryRemoved(item.tag)
         if (entry == null) {
             // Reference-audio previews are not history entries; just close the player.
+            player.stop()
             messages.show("プレビューを閉じました")
             return
         }

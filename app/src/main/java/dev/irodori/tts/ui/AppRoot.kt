@@ -11,10 +11,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -32,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,6 +51,7 @@ import dev.irodori.tts.ui.components.NowPlayingScreen
 import dev.irodori.tts.ui.screens.GenerateScreen
 import dev.irodori.tts.ui.screens.HistoryScreen
 import dev.irodori.tts.ui.screens.SettingsScreen
+import dev.irodori.tts.vm.GenerationViewModel
 import dev.irodori.tts.vm.PlayerViewModel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -57,6 +63,7 @@ fun AppRoot() {
     val container = (context.applicationContext as IrodoriApp).container
     val snackbarHostState = remember { SnackbarHostState() }
     val playerVm: PlayerViewModel = viewModel()
+    val generationVm: GenerationViewModel = viewModel()
     val hazeState = remember { HazeState() }
 
     // AppRoot only needs to know whether something is loaded. Position ticks are read by the
@@ -74,10 +81,16 @@ fun AppRoot() {
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
-    var miniPlayerVisible by rememberSaveable { mutableStateOf(true) }
+    var bottomUiVisible by remember { mutableStateOf(true) }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     LaunchedEffect(hasPlayback) {
         if (!hasPlayback) showNowPlaying = false
+    }
+
+    // Closing the keyboard should not leave the navigation hidden from an earlier scroll.
+    LaunchedEffect(imeVisible) {
+        if (!imeVisible) bottomUiVisible = true
     }
 
     BackHandler(enabled = showNowPlaying) {
@@ -96,31 +109,46 @@ fun AppRoot() {
                 )
             },
             bottomBar = {
-                Column(Modifier.navigationBarsPadding()) {
-                    AnimatedVisibility(
-                        visible = hasPlayback && miniPlayerVisible,
-                        enter = slideInVertically { it / 2 } + fadeIn(tween(220)),
-                        exit = slideOutVertically { it / 2 } + fadeOut(tween(160)),
-                    ) {
-                        MiniPlayerHost(
-                            playerVm = playerVm,
-                            hazeState = hazeState,
-                            onExpand = { showNowPlaying = true },
-                        )
+                AnimatedVisibility(
+                    visible = !showNowPlaying && !imeVisible,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140)),
+                ) {
+                    Column(Modifier.navigationBarsPadding()) {
+                        AnimatedVisibility(
+                            visible = hasPlayback,
+                            enter = slideInVertically { it / 2 } + fadeIn(tween(220)),
+                            exit = slideOutVertically { it / 2 } + fadeOut(tween(160)),
+                        ) {
+                            MiniPlayerHost(
+                                playerVm = playerVm,
+                                hazeState = hazeState,
+                                onExpand = {
+                                    bottomUiVisible = true
+                                    showNowPlaying = true
+                                },
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = bottomUiVisible,
+                            enter = slideInVertically { it } + fadeIn(tween(180)),
+                            exit = slideOutVertically { it } + fadeOut(tween(140)),
+                        ) {
+                            AnimatedBottomNav(
+                                selected = tab,
+                                onSelect = { selected ->
+                                    if (selected == tab) {
+                                        bottomUiVisible = true
+                                    } else {
+                                        tab = selected
+                                        bottomUiVisible = true
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                hazeState = hazeState,
+                            )
+                        }
                     }
-                    AnimatedBottomNav(
-                        selected = tab,
-                        onSelect = { selected ->
-                            if (selected == tab) {
-                                miniPlayerVisible = true
-                            } else {
-                                tab = selected
-                                miniPlayerVisible = true
-                            }
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        hazeState = hazeState,
-                    )
                 }
             },
         ) { innerPadding ->
@@ -150,17 +178,27 @@ fun AppRoot() {
                     when (targetTab) {
                         0 -> GenerateScreen(
                             onOpenSettings = { tab = 2 },
-                            onMiniPlayerVisibilityChange = { miniPlayerVisible = it },
+                            onBottomUiVisibilityChange = { bottomUiVisible = it },
                             bottomContentPadding = bottomInset,
+                            vm = generationVm,
                         )
 
                         1 -> HistoryScreen(
                             onGoToGenerate = { tab = 0 },
-                            onMiniPlayerVisibilityChange = { miniPlayerVisible = it },
+                            onRestoreEntry = { entry ->
+                                if (generationVm.restoreFromHistory(entry)) {
+                                    tab = 0
+                                    bottomUiVisible = true
+                                }
+                            },
+                            onBottomUiVisibilityChange = { bottomUiVisible = it },
                             bottomContentPadding = bottomInset,
                         )
 
-                        else -> SettingsScreen(bottomContentPadding = bottomInset)
+                        else -> SettingsScreen(
+                            bottomContentPadding = bottomInset,
+                            onBottomUiVisibilityChange = { bottomUiVisible = it },
+                        )
                     }
                 }
             }
@@ -173,9 +211,28 @@ fun AppRoot() {
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(Modifier.fillMaxSize()) {
+                // Full-screen scrim that swallows touches so the tab UI cannot be operated
+                // through the Now Playing surface.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false).consume()
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    event.changes.forEach { it.consume() }
+                                    if (event.changes.none { it.pressed }) break
+                                }
+                            }
+                        },
+                )
                 NowPlayingHost(
                     playerVm = playerVm,
-                    onClose = { showNowPlaying = false },
+                    onClose = {
+                        bottomUiVisible = true
+                        showNowPlaying = false
+                    },
                 )
                 SnackbarHost(
                     hostState = snackbarHostState,

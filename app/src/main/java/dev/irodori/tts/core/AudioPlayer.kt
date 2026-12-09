@@ -1,5 +1,9 @@
 package dev.irodori.tts.core
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -40,12 +44,16 @@ data class PlaybackState(
 /**
  * A single app-wide player.
  *
- * The playback queue is supplied by whichever screen started playback, which lets the mini
- * player and the full Now Playing screen skip through the same list the user was browsing.
+ * Completion intentionally stops at the final position instead of advancing to the next
+ * item, so generated speech cannot start a different history item without a user action.
  */
-class AudioPlayer(private val messages: UiMessageBus) {
+class AudioPlayer(
+    context: Context,
+    private val messages: UiMessageBus,
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -56,6 +64,21 @@ class AudioPlayer(private val messages: UiMessageBus) {
     private var ticker: Job? = null
     private var prepared = false
     private var pendingSeekMs: Long? = null
+    private var pausedForFocusLoss = false
+    private var startSuppressed = false
+    private var volumeBeforeDuck = 1f
+
+    private val focusRequest: AudioFocusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener { change -> onFocusChange(change) }
+            .build()
+    }
 
     /** Play or pause [item]; starting a different item replaces the queue. */
     fun toggle(item: PlaybackItem, queue: List<PlaybackItem> = listOf(item)) {
@@ -72,12 +95,18 @@ class AudioPlayer(private val messages: UiMessageBus) {
             messages.show("音声ファイルが見つかりません: ${item.file.name}")
             return
         }
+        if (!requestAudioFocus()) {
+            messages.show("他のアプリが音声を再生中のため開始できません")
+            return
+        }
         releaseMediaPlayer()
 
-        queue = newQueue.ifEmpty { listOf(item) }
-        index = queue.indexOfFirst { it.tag == item.tag }.takeIf { it >= 0 } ?: 0
+        queue = if (newQueue.any { it.tag == item.tag }) newQueue else listOf(item)
+        index = queue.indexOfFirst { it.tag == item.tag }.coerceAtLeast(0)
         prepared = false
         pendingSeekMs = null
+        pausedForFocusLoss = false
+        startSuppressed = false
         _state.value = PlaybackState(
             item = item,
             playing = false,
@@ -98,34 +127,48 @@ class AudioPlayer(private val messages: UiMessageBus) {
                     runCatching { preparedPlayer.seekTo(seek.toInt()) }
                     pendingSeekMs = null
                 }
-                runCatching { preparedPlayer.start() }
-                _state.update {
-                    it.copy(
-                        playing = true,
-                        durationMs = preparedPlayer.duration.coerceAtLeast(0).toLong(),
-                    )
-                }
-                startTicker()
-            }
-            player.setOnCompletionListener {
-                if (mediaPlayer !== player) return@setOnCompletionListener
-                if (queue.size > 1) {
-                    skip(1)
-                } else {
-                    stopTicker()
+                val duration = preparedPlayer.duration.coerceAtLeast(0).toLong()
+                if (startSuppressed) {
+                    startSuppressed = false
                     _state.update {
                         it.copy(
                             playing = false,
-                            positionMs = it.durationMs,
+                            positionMs = 0L,
+                            durationMs = duration,
                         )
                     }
+                } else {
+                    runCatching { preparedPlayer.start() }
+                    _state.update {
+                        it.copy(
+                            playing = true,
+                            durationMs = duration,
+                        )
+                    }
+                    startTicker()
                 }
             }
-            player.setOnErrorListener { _, _, _ ->
+            player.setOnCompletionListener {
+                if (mediaPlayer !== player) return@setOnCompletionListener
+                // Keep the current item visible, but stop. Do not auto-advance.
+                stopTicker()
+                abandonAudioFocus()
+                _state.update {
+                    it.copy(
+                        playing = false,
+                        positionMs = it.durationMs,
+                    )
+                }
+            }
+            player.setOnErrorListener { _, what, extra ->
                 if (mediaPlayer === player) {
+                    stopTicker()
                     releaseMediaPlayer()
-                    _state.value = PlaybackState()
-                    messages.show("音声を再生できませんでした")
+                    abandonAudioFocus()
+                    // Keep the item in the mini player so the user can retry, but never
+                    // report this as completed playback.
+                    _state.update { it.copy(playing = false) }
+                    messages.show("音声を再生できませんでした ($what/$extra)")
                 }
                 true
             }
@@ -133,13 +176,21 @@ class AudioPlayer(private val messages: UiMessageBus) {
         } catch (t: Throwable) {
             runCatching { player.release() }
             if (mediaPlayer === player) mediaPlayer = null
-            _state.value = PlaybackState()
+            prepared = false
+            stopTicker()
+            abandonAudioFocus()
+            _state.update { it.copy(playing = false) }
             messages.show("再生エラー: ${t.message ?: "不明なエラー"}")
         }
     }
 
-    fun pause() {
-        if (!_state.value.playing) return
+    fun pause() = pauseInternal(abandonFocus = true)
+
+    private fun pauseInternal(abandonFocus: Boolean) {
+        if (!_state.value.playing) {
+            if (abandonFocus) abandonAudioFocus()
+            return
+        }
         runCatching { mediaPlayer?.pause() }
         stopTicker()
         _state.update {
@@ -148,11 +199,26 @@ class AudioPlayer(private val messages: UiMessageBus) {
                 positionMs = currentPositionMs(),
             )
         }
+        if (abandonFocus) {
+            pausedForFocusLoss = false
+            abandonAudioFocus()
+        }
     }
 
     fun resume() {
-        val player = mediaPlayer ?: return
         if (_state.value.item == null) return
+        if (!requestAudioFocus()) {
+            messages.show("他のアプリが音声を再生中のため再開できません")
+            return
+        }
+        startSuppressed = false
+        val player = mediaPlayer
+        if (player == null) {
+            // The previous attempt failed or was released; reopen from the start.
+            val item = _state.value.item ?: return
+            play(item, queue)
+            return
+        }
         if (!prepared) {
             // Still preparing: playback starts automatically in onPrepared.
             _state.update { it.copy(playing = true) }
@@ -166,6 +232,7 @@ class AudioPlayer(private val messages: UiMessageBus) {
         }
         runCatching { player.start() }
         _state.update { it.copy(playing = true) }
+        pausedForFocusLoss = false
         startTicker()
     }
 
@@ -186,8 +253,30 @@ class AudioPlayer(private val messages: UiMessageBus) {
 
     private fun skip(delta: Int) {
         if (queue.size <= 1) return
+        // Existing behavior wraps at the ends; keep it for manual previous/next only.
         val target = Math.floorMod(index + delta, queue.size)
         play(queue[target], queue)
+    }
+
+    /**
+     * Called after a history row is deleted. A deleted non-current row is removed from the
+     * queue without disturbing playback; deleting the current row stops playback.
+     */
+    fun onHistoryRemoved(tag: String) {
+        val currentTag = _state.value.tag
+        if (currentTag == tag) {
+            stop()
+            return
+        }
+        if (queue.none { it.tag == tag }) return
+        queue = queue.filterNot { it.tag == tag }
+        val currentIndex = queue.indexOfFirst { it.tag == currentTag }
+        if (currentIndex < 0) {
+            stop()
+            return
+        }
+        index = currentIndex
+        _state.update { it.copy(queueSize = queue.size, queueIndex = index) }
     }
 
     /** Clear the mini player entirely. */
@@ -196,8 +285,11 @@ class AudioPlayer(private val messages: UiMessageBus) {
         stopTicker()
         prepared = false
         pendingSeekMs = null
+        pausedForFocusLoss = false
+        startSuppressed = false
         queue = emptyList()
         index = -1
+        abandonAudioFocus()
         _state.value = PlaybackState()
     }
 
@@ -223,6 +315,7 @@ class AudioPlayer(private val messages: UiMessageBus) {
         ticker?.cancel()
         ticker = scope.launch {
             while (isActive) {
+                if (!_state.value.playing) break
                 val duration = _state.value.durationMs
                 if (duration <= 0) {
                     delay(300)
@@ -230,7 +323,9 @@ class AudioPlayer(private val messages: UiMessageBus) {
                 }
                 val position = currentPositionMs().coerceIn(0L, max(duration, 0L))
                 _state.update { it.copy(positionMs = position) }
-                delay(200)
+                // The visible clocks are second-based; 500 ms keeps the seek bar responsive
+                // without recomposing the player surfaces every frame.
+                delay(500)
             }
         }
     }
@@ -238,6 +333,52 @@ class AudioPlayer(private val messages: UiMessageBus) {
     private fun stopTicker() {
         ticker?.cancel()
         ticker = null
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val manager = audioManager ?: return true
+        return manager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        audioManager?.abandonAudioFocusRequest(focusRequest)
+    }
+
+    private fun onFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedForFocusLoss = false
+                // If we are still preparing, do not start when onPrepared arrives.
+                startSuppressed = true
+                pauseInternal(abandonFocus = true)
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (_state.value.item != null) {
+                    pausedForFocusLoss = true
+                    if (!_state.value.playing) startSuppressed = true
+                    pauseInternal(abandonFocus = false)
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                val player = mediaPlayer ?: return
+                runCatching {
+                    volumeBeforeDuck = 1f
+                    player.setVolume(0.3f, 0.3f)
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                mediaPlayer?.let { player ->
+                    runCatching { player.setVolume(volumeBeforeDuck, volumeBeforeDuck) }
+                }
+                if (pausedForFocusLoss) {
+                    pausedForFocusLoss = false
+                    resume()
+                }
+            }
+        }
     }
 }
 

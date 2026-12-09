@@ -3,6 +3,7 @@ package dev.irodori.tts.ui.components
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -40,6 +41,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.irodori.tts.ui.theme.LocalIsDarkTheme
@@ -57,25 +64,31 @@ fun DancingBars(
     barWidth: Dp = 2.5.dp,
     barHeight: Dp = 13.dp,
 ) {
-    val transition = rememberInfiniteTransition(label = "dancingBars")
+    val motionEnabled = ValueAnimator.areAnimatorsEnabled()
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(barCount) { index ->
-            val height by transition.animateFloat(
-                initialValue = 0.3f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(
-                        durationMillis = 420 + index * 90,
-                        easing = FastOutSlowInEasing,
+            val height = if (motionEnabled) {
+                val transition = rememberInfiniteTransition(label = "dancingBars$index")
+                val value by transition.animateFloat(
+                    initialValue = 0.3f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(
+                            durationMillis = 420 + index * 90,
+                            easing = FastOutSlowInEasing,
+                        ),
+                        repeatMode = RepeatMode.Reverse,
                     ),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "dancingBar$index",
-            )
+                    label = "dancingBar$index",
+                )
+                value
+            } else {
+                0.7f
+            }
             Box(
                 Modifier
                     .width(barWidth)
@@ -138,16 +151,23 @@ fun MiniWaveBadge(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val transition = rememberInfiniteTransition(label = "miniWave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "miniWavePhase",
-    )
+    // Do not run a frame clock while paused or when the system asks for reduced motion.
+    val motionEnabled = ValueAnimator.areAnimatorsEnabled()
+    val phase = if (playing && motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "miniWave")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "miniWavePhase",
+        )
+        value
+    } else {
+        0f
+    }
     val random = remember(seed) { Random(seed) }
     val base = remember(seed) { List(11) { 0.25f + random.nextFloat() * 0.75f } }
     val dark = LocalIsDarkTheme.current
@@ -204,25 +224,31 @@ fun CircularWaveform(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val transition = rememberInfiniteTransition(label = "circularWave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(4200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "circularPhase",
-    )
-    val breathe by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "circularBreathe",
-    )
+    val motionEnabled = ValueAnimator.areAnimatorsEnabled()
+    val (phase, breathe) = if (playing && motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "circularWave")
+        val phaseValue by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "circularPhase",
+        )
+        val breatheValue by transition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 1.1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "circularBreathe",
+        )
+        phaseValue to breatheValue
+    } else {
+        0f to 1f
+    }
     val random = remember(seed) { Random(seed) }
     val heights = remember(seed) { List(72) { 0.22f + random.nextFloat() * 0.78f } }
     val tertiary = MaterialTheme.colorScheme.tertiary
@@ -300,17 +326,24 @@ fun WaveSeekBar(
     modifier: Modifier = Modifier,
     playing: Boolean = true,
     accent: Color = MaterialTheme.colorScheme.primary,
+    semanticsLabel: String = "再生位置",
 ) {
-    val transition = rememberInfiniteTransition(label = "seekWave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "seekPhase",
-    )
+    val motionEnabled = ValueAnimator.areAnimatorsEnabled()
+    val phase = if (playing && motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "seekWave")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "seekPhase",
+        )
+        value
+    } else {
+        0f
+    }
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween(180),
@@ -324,6 +357,15 @@ fun WaveSeekBar(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
+            .semantics {
+                contentDescription = semanticsLabel
+                progressBarRangeInfo = ProgressBarRangeInfo(animatedProgress, 0f..1f)
+                stateDescription = "${(animatedProgress * 100).toInt()}パーセント"
+                setProgress { target ->
+                    latestOnSeek(target.coerceIn(0f, 1f))
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()

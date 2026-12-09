@@ -14,7 +14,9 @@ import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.PlaybackItem
+import dev.irodori.tts.core.InlineTag
 import dev.irodori.tts.core.PlaybackState
+import dev.irodori.tts.core.TagParser
 import dev.irodori.tts.core.toPlaybackQueue
 import dev.irodori.tts.engine.EngineStatus
 import dev.irodori.tts.engine.SynthesisRequest
@@ -53,6 +55,7 @@ data class GenerationResultUi(
 
 data class GenerationUiState(
     val text: TextFieldValue = TextFieldValue(),
+    val globalTags: List<String> = emptyList(),
     val voiceCaption: String = "",
     val styleCaption: String = "",
     val reference: ReferenceAudio? = null,
@@ -117,6 +120,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
      * to the end so that tapping a chip before typing does not put the tag at position 0.
      */
     fun insertTagSnippet(snippet: String) {
+        if (!canEditInlineText()) return
         if (textFieldFocused) {
             appendSnippet(snippet)
         } else {
@@ -125,11 +129,106 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun insertScopedTag(openTag: String, closeTag: String) {
+        if (!canEditInlineText()) return
         if (textFieldFocused) {
             wrapSelection(openTag, closeTag)
         } else {
             appendAtEnd(openTag + closeTag, cursorFromEnd = closeTag.length)
         }
+    }
+
+    /**
+     * Japanese IME composition must be committed before the editor text is replaced;
+     * otherwise the composing region and caret can be lost.
+     */
+    private fun canEditInlineText(): Boolean {
+        if (_ui.value.text.composition != null) {
+            messages.show("変換を確定してからタグを挿入してください")
+            return false
+        }
+        return true
+    }
+
+    fun toggleGlobalTag(snippet: String) {
+        val normalized = TagParser.normalizeGlobalTag(snippet) ?: return
+        _ui.update {
+            if (normalized in it.globalTags) {
+                it.copy(globalTags = it.globalTags - normalized)
+            } else {
+                it.copy(globalTags = it.globalTags + normalized)
+            }
+        }
+    }
+
+    fun addGlobalTag(snippet: String) {
+        val normalized = TagParser.normalizeGlobalTag(snippet) ?: return
+        if (normalized in _ui.value.globalTags) return
+        _ui.update { it.copy(globalTags = it.globalTags + normalized) }
+    }
+
+    fun removeGlobalTag(snippet: String) {
+        _ui.update { it.copy(globalTags = it.globalTags - snippet) }
+    }
+
+    fun removeInlineTag(tag: InlineTag) {
+        if (!canEditInlineText()) return
+        val current = _ui.value.text
+        val next = TagParser.remove(current.text, tag)
+        if (next == current.text) return
+        val removed = current.text.length - next.length
+        val start = current.selection.start
+        val end = current.selection.end
+        fun adjusted(position: Int): Int = when {
+            tag.end <= position -> (position - removed).coerceIn(0, next.length)
+            tag.start >= position -> position.coerceIn(0, next.length)
+            else -> tag.start.coerceIn(0, next.length)
+        }
+        val newStart = adjusted(min(start, end))
+        val newEnd = adjusted(max(start, end))
+        _ui.update { it.copy(text = TextFieldValue(next, TextRange(newStart, newEnd))) }
+    }
+
+    fun restoreFromHistory(entry: HistoryEntry): Boolean {
+        if (_ui.value.isGenerating) {
+            messages.show("生成中はパラメータを復元できません")
+            return false
+        }
+        _ui.update {
+            it.copy(
+                text = TextFieldValue(entry.text, TextRange(entry.text.length)),
+                globalTags = entry.globalTags,
+                voiceCaption = entry.voiceCaption,
+                styleCaption = entry.styleCaption,
+                result = null,
+            )
+        }
+        entry.generationParams?.let { params ->
+            settings.update {
+                it.copy(
+                    steps = params.steps,
+                    cfgText = params.cfgText,
+                    cfgVoice = params.cfgVoice,
+                    cfgStyle = params.cfgStyle,
+                    cfgTag = params.cfgTag,
+                    durationScale = params.durationScale,
+                    seed = params.seed,
+                    randomSeed = false,
+                )
+            }
+        }
+        val referenceNote = if (entry.referenceName != null) {
+            " 参照音声はファイルから再選択してください。"
+        } else {
+            ""
+        }
+        messages.show(
+            if (entry.generationParams != null) {
+                "履歴のテキスト・キャプション・生成設定を復元しました。$referenceNote"
+            } else {
+                "履歴のテキストとキャプションを復元しました。$referenceNote"
+            },
+        )
+        return true
     }
 
     private fun appendAtEnd(snippet: String, cursorFromEnd: Int = 0) {
@@ -141,6 +240,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun appendSnippet(snippet: String) {
+        if (!canEditInlineText()) return
         val current = _ui.value.text
         val start = min(current.selection.start, current.selection.end)
             .coerceIn(0, current.text.length)
@@ -151,6 +251,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun wrapSelection(openTag: String, closeTag: String) {
+        if (!canEditInlineText()) return
         val current = _ui.value.text
         val start = min(current.selection.start, current.selection.end)
             .coerceIn(0, current.text.length)
@@ -269,12 +370,13 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
             messages.show("テキストを入力してください")
             return
         }
+        val promptText = TagParser.composePrompt(text, state.globalTags)
         val snapshot = settings.state.value
         val params = snapshot.toGenerationParams().copy(
             seed = if (snapshot.randomSeed) Random.nextInt(0, Int.MAX_VALUE) else snapshot.seed,
         )
         val request = SynthesisRequest(
-            text = text,
+            text = promptText,
             voiceCaption = state.voiceCaption.trim(),
             styleCaption = state.styleCaption.trim(),
             referenceAudio = state.reference?.file,
@@ -300,6 +402,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                     durationMs = result.durationMs,
                     audioPath = result.file.absolutePath,
                     isStub = result.isStub,
+                    globalTags = state.globalTags,
+                    generationParams = params,
                 )
                 history.add(entry)
                 _ui.update {

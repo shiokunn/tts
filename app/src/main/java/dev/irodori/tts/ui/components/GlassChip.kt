@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -57,6 +60,8 @@ fun GlassChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    onRemove: (() -> Unit)? = null,
+    removeContentDescription: String = "削除",
 ) {
     val dark = LocalIsDarkTheme.current
     val scheme = MaterialTheme.colorScheme
@@ -186,5 +191,17 @@ fun GlassChip(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) scheme.onSurface else scheme.onSurface.copy(alpha = 0.86f),
         )
+        if (onRemove != null) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = removeContentDescription,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRemove)
+                    .padding(6.dp),
+                tint = scheme.onSurfaceVariant,
+            )
+        }
     }
 }

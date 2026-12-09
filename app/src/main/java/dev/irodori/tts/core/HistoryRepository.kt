@@ -1,6 +1,7 @@
 package dev.irodori.tts.core
 
 import android.content.Context
+import dev.irodori.tts.engine.GenerationParams
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,8 @@ data class HistoryEntry(
     val durationMs: Long,
     val audioPath: String,
     val isStub: Boolean,
+    val globalTags: List<String> = emptyList(),
+    val generationParams: GenerationParams? = null,
 )
 
 class HistoryRepository(private val context: Context) {
@@ -47,6 +50,8 @@ class HistoryRepository(private val context: Context) {
                     durationMs = item.optLong("durationMs"),
                     audioPath = item.optString("audioPath"),
                     isStub = item.optBoolean("isStub"),
+                    globalTags = item.optJSONArray("globalTags").toStringList(),
+                    generationParams = item.optJSONObject("generationParams")?.toGenerationParams(),
                 )
             }
         }.getOrDefault(emptyList())
@@ -91,6 +96,24 @@ class HistoryRepository(private val context: Context) {
                     put("durationMs", entry.durationMs)
                     put("audioPath", entry.audioPath)
                     put("isStub", entry.isStub)
+                    put(
+                        "globalTags",
+                        JSONArray().apply { entry.globalTags.forEach { put(it) } },
+                    )
+                    entry.generationParams?.let { params ->
+                        put(
+                            "generationParams",
+                            JSONObject().apply {
+                                put("steps", params.steps)
+                                put("cfgText", params.cfgText.toDouble())
+                                put("cfgVoice", params.cfgVoice.toDouble())
+                                put("cfgStyle", params.cfgStyle.toDouble())
+                                put("cfgTag", params.cfgTag.toDouble())
+                                put("durationScale", params.durationScale.toDouble())
+                                put("seed", params.seed)
+                            },
+                        )
+                    }
                 },
             )
         }
@@ -98,6 +121,23 @@ class HistoryRepository(private val context: Context) {
     }
 
     fun newId(): String = UUID.randomUUID().toString()
+
+    private fun JSONObject.toGenerationParams(): GenerationParams = GenerationParams(
+        steps = optInt("steps", 12),
+        cfgText = optDouble("cfgText", 3.0).toFloat(),
+        cfgVoice = optDouble("cfgVoice", 3.0).toFloat(),
+        cfgStyle = optDouble("cfgStyle", 5.0).toFloat(),
+        cfgTag = optDouble("cfgTag", 5.0).toFloat(),
+        durationScale = optDouble("durationScale", 1.0).toFloat(),
+        seed = optInt("seed", 0),
+    )
+
+    private fun JSONArray?.toStringList(): List<String> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { index ->
+            optString(index).takeIf { it.isNotBlank() }
+        }
+    }
 
     private companion object {
         const val MAX_ENTRIES = 100

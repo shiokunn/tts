@@ -1,0 +1,48 @@
+# Development Progress
+
+Updated: 2026-12-09
+
+## Todo
+- [ ] On-device verification: TalkBack, Japanese IME composition, Android 16 predictive back, small screens/large text, scroll hysteresis, AudioFocus handoff
+  - Status: blocked (no connected Android device/emulator)
+  - Implementation: —
+  - Verification: impossible in this environment
+- [ ] Optional: real amplitude extraction/cache (64 bars) from generated WAV for history and Now Playing
+  - Status: not started (seed-based waveforms remain)
+  - Implementation: —
+  - Verification: not run
+- [ ] Optional: circular seek ring for Now Playing
+  - Status: not started (wave seek bar used instead; avoids 0/360° edge handling)
+  - Implementation: —
+  - Verification: not run
+
+## Completed
+- [x] Phase 1: playback correctness
+  - Implementation: removed completion auto-advance, completion keeps item and stops ticker, replay from 0, AudioFocus request/duck/transient-loss handling (including prepare-time focus loss), OnErrorListener preserves item and reports failure, queue removal on history delete, 500 ms position ticker.
+  - Verification: `:app:compileDebugKotlin` passed. Runtime/AudioFocus behavior not verified on device.
+- [x] Phase 2: Generate screen header/engine/button
+  - Implementation: removed large heading, kept settings action, engine name/detail wrap without ellipsis, disabled-button scrim + label + 180 ms color animation.
+  - Verification: `:app:compileDebugKotlin` passed.
+- [x] Phase 3: tag model
+  - Implementation: `TagParser` (bracket + scoped + removal + global-tag serialization), independent global chips, inline linked chips below the editor, IME-composition guard, globalTags persisted in history, generation parameters persisted/restored, tag help updated.
+  - Verification: 7 TagParser unit tests passed via kotlinc + JUnitCore; `:app:compileDebugKotlin` passed. Gradle unit-test task is blocked locally by x86_64 aapt2; CI runs it.
+- [x] Phase 4: History
+  - Implementation: row tap plays, per-row ⋮ opens ModalBottomSheet (play / restore parameters / save WAV / delete), delete confirmation, swipe actions removed, empty-state wording/CTA updated.
+  - Verification: `:app:compileDebugKotlin` passed. Modal sheet/gesture runtime not verified.
+- [x] Phase 5: Now Playing / Mini player
+  - Implementation: bottom bar hidden while Now Playing is shown, touch-blocking scrim, top close/save/more actions, destructive delete in menu with confirmation, single play control, adaptive disc + scrollable lower content, TalkBack progress/seek semantics on WaveSeekBar.
+  - Verification: `:app:compileDebugKotlin` passed. TalkBack/small-screen behavior not verified.
+- [x] Phase 6: bottom UI scroll + IME
+  - Implementation: `BottomBarScrollEffect` with 24 dp threshold/hysteresis on Generate/History/Settings; nav hides on downward scroll, mini player stays operable; nav restored on tab change, keyboard close, Now Playing close; bottom UI hidden while IME/Now Playing.
+  - Verification: `:app:compileDebugKotlin` passed. Per-frame/jank not measured.
+- [x] Phase 7: animation/performance gating
+  - Implementation: MiniWaveBadge/CircularWaveform/WaveSeekBar/DancingBars stop infinite transitions while paused and when system animations are disabled; position ticker 500 ms with second-resolution labels; existing per-row progress collection remains limited to the current item.
+  - Verification: `:app:compileDebugKotlin` passed. Frame timing not measured.
+- [x] Phase 8: release/branding/tests
+  - Implementation: version 0.2.0 (code 2), Settings version pill, README v0.2 updates, CI unit-test step, TagParser tests.
+  - Verification: `:app:compileDebugKotlin` passed; 7 tests passed manually; CI not yet run for this commit.
+
+## Build/environment notes
+- Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
+- Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
+- Previous CI run 48167003101 (v0.1.x) succeeded; a new run is needed after pushing v0.2.0.
