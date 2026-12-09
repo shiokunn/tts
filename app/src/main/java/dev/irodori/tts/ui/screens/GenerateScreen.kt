@@ -402,7 +402,10 @@ fun GenerateScreen(
                             state = pagerState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 200.dp, max = 280.dp),
+                                // Tall enough for the caption text field plus all example chips, so the
+                                // panel never needs its own scroll at standard font sizes.
+                                // The panels keep an internal scroll as a large-font fallback.
+                                .heightIn(min = 200.dp, max = 520.dp),
                         ) { page ->
                             when (page) {
                                 0 -> VoiceCaptionPanel(

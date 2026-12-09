@@ -64,6 +64,10 @@ Updated: 2026-12-09
   - Implementation: replaced the in-app URL download with file import (SAF picker -> copy with simultaneous SHA-256, GGUF magic check, published-quantization size/SHA-256 verification for F16/Q8_0/Q6_K/Q5_K/Q4_K, free-space check, `PackState.Importing` progress, cancel keeps an installed model). Harmonized box margins: `GlassCard` default padding 20dp/18dp, removed cramped per-card overrides (engine card, stepper, history cards), action bar 16dp/14dp, mini player 16dp/12dp, caption/reference panes 20dp/18dp, history list gap 14dp to match other screens.
   - Verification: `:app:compileDebugKotlin` passed. Import runtime path (SAF -> copy -> verify -> ready -> generate) is not yet verified on a device.
 
+- [x] Phase 13: v0.3.2 style/voice panel height
+  - Implementation: raised the Generate pager max height from 280dp to 520dp so the Style/Voice caption panels (description + 3-line field + all example chips) are fully visible without scrolling inside the box at standard font sizes; the panels' internal scroll remains only as a large-font fallback.
+  - Verification: `:app:compileDebugKotlin` passed. On-device layout at normal/large font scales is not yet verified.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
