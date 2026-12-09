@@ -46,6 +46,9 @@ Updated: 2026-12-09
   - Verification: `:app:compileDebugKotlin` passed. Expanded TagParserTest to 12 tests; all passed manually via kotlinc + JUnitCore. Local Gradle unit-test/APK tasks remain blocked by x86_64 aapt2 on the aarch64 host; CI run 48279431050 passed all unit tests plus debug/release APK builds.
   - Tag audit: duplicate bracket tags and repeated/nested same-name scoped tags remove only the selected occurrence; scoped removal deletes only `<name>` / `</name>`; bracket and scoped tags coexist; unclosed, stray, crossing, and empty syntax is ignored without rewriting text; IME composition guard still blocks tag insertion/removal.
   - Reference-audio UI audit: file picker, recording, recording complete (selected clip), 120 s limit copy, and selected-clip preview/clear are present; ONNX wiring remains out of scope.
+- [x] Phase 10: v0.2.2 generate action bar scroll behavior
+  - Implementation: the fixed Generate settings summary + generate button now slides/fades out after a downward scroll using the existing 24 dp hysteresis, stays visible during IME/generation, and reappears on upward scroll or when the form reaches its end. The action bar height remains reserved in the scroll content so showing/hiding it does not resize the form.
+  - Verification: `:app:compileDebugKotlin` passed. Runtime scroll/animation behavior remains unverified without a device.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
