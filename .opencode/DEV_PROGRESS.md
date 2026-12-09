@@ -10,11 +10,11 @@ Updated: 2026-12-09
 - [ ] Optional: real amplitude extraction/cache (64 bars) from generated WAV for history and Now Playing
   - Status: not started (seed-based waveforms remain)
   - Implementation: —
-  - Verification: not run
+  - Verification: not run (optional)
 - [ ] Optional: circular seek ring for Now Playing
   - Status: not started (wave seek bar used instead; avoids 0/360° edge handling)
   - Implementation: —
-  - Verification: not run
+  - Verification: not run (optional)
 
 ## Completed
 - [x] Phase 1: playback correctness
@@ -37,12 +37,12 @@ Updated: 2026-12-09
   - Verification: `:app:compileDebugKotlin` passed. Per-frame/jank not measured.
 - [x] Phase 7: animation/performance gating
   - Implementation: MiniWaveBadge/CircularWaveform/WaveSeekBar/DancingBars stop infinite transitions while paused and when system animations are disabled; position ticker 500 ms with second-resolution labels; existing per-row progress collection remains limited to the current item.
-  - Verification: `:app:compileDebugKotlin` passed. Frame timing not measured.
+  - Verification: `:app:compileDebugKotlin` passed; CI run 48270412956 passed unit tests and both APK builds. Frame timing not measured on device.
 - [x] Phase 8: release/branding/tests
   - Implementation: version 0.2.0 (code 2), Settings version pill, README v0.2 updates, CI unit-test step, TagParser tests.
-  - Verification: `:app:compileDebugKotlin` passed; 7 tests passed manually; CI not yet run for this commit.
+  - Verification: `:app:compileDebugKotlin` passed; 7 tests passed manually; CI run 48270412956 passed unit tests, debug APK, and release APK.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
-- Previous CI run 48167003101 (v0.1.x) succeeded; a new run is needed after pushing v0.2.0.
+- Previous CI run 48167003101 (v0.1.x) succeeded. v0.2.0 CI run 48270412956 succeeded (unit tests + debug/release APKs).
