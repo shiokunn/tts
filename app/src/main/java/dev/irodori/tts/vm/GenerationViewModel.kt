@@ -11,6 +11,8 @@ import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.AudioRecorder
 import dev.irodori.tts.core.FileTools
+import dev.irodori.tts.core.GenerationOutcome
+import dev.irodori.tts.core.GenerationRequestMeta
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.PlaybackItem
@@ -76,6 +78,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     private val messages = container.messages
     private val player = container.player
     private val engines = container.engines
+    private val generation = container.generation
     private val packs = container.packs
     private val recorder = AudioRecorder(app)
 
@@ -86,7 +89,6 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     val settingsState: StateFlow<AppSettings> = settings.state
     val packState: StateFlow<PackState> = packs.state
 
-    private var generationJob: Job? = null
     private var recordJob: Job? = null
     private var recordStartedAt = 0L
     private var textFieldFocused = false
@@ -94,6 +96,45 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             engines.status.collect { status -> _ui.update { it.copy(engine = status) } }
+        }
+        // Generation is owned by the process-wide controller (see GenerationController)
+        // so it survives this ViewModel; the screen only mirrors its state and reports
+        // each terminal event (error/cancel) exactly once.
+        viewModelScope.launch {
+            var lastSeenJobId = 0L
+            var consumedJobId = 0L
+            generation.state.collect { state ->
+                val startedNewJob = state.jobId != lastSeenJobId
+                lastSeenJobId = state.jobId
+                _ui.update { current ->
+                    current.copy(
+                        isGenerating = state.isRunning,
+                        progress = when {
+                            state.isRunning -> state.progress.coerceIn(0f, 1f)
+                            state.result != null -> 1f
+                            else -> 0f
+                        },
+                        stage = when {
+                            state.isRunning -> state.stage
+                            state.result != null -> "完了"
+                            else -> ""
+                        },
+                        result = when {
+                            state.result != null -> state.result.toGenerationResultUi()
+                            state.isRunning && startedNewJob -> null
+                            else -> current.result
+                        },
+                    )
+                }
+                if (state.isTerminal && state.jobId != consumedJobId) {
+                    consumedJobId = state.jobId
+                    when {
+                        state.errorMessage != null -> messages.show(state.errorMessage)
+                        state.cancelled -> messages.show("生成をキャンセルしました")
+                        else -> Unit
+                    }
+                }
+            }
         }
     }
 
@@ -389,63 +430,32 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
             params = params,
         )
         player.stop()
-        generationJob?.cancel()
-        // A native synthesis may still be unwinding; cancel it before the new request
-        // waits on the engine's synthesis mutex.
-        engines.cancelActive()
-        generationJob = viewModelScope.launch {
-            _ui.update { it.copy(isGenerating = true, progress = 0f, stage = "準備中…", result = null) }
-            try {
-                val engine = engines.resolve()
-                val result = engine.synthesize(request) { progress, stage ->
-                    _ui.update { it.copy(progress = progress.coerceIn(0f, 1f), stage = stage) }
-                }
-                val entry = HistoryEntry(
-                    id = history.newId(),
-                    createdAt = System.currentTimeMillis(),
-                    text = text,
-                    voiceCaption = request.voiceCaption,
-                    styleCaption = request.styleCaption,
-                    referenceName = state.reference?.displayName,
-                    engineLabel = result.engineLabel,
-                    durationMs = result.durationMs,
-                    audioPath = result.file.absolutePath,
-                    isStub = result.isStub,
-                    globalTags = state.globalTags,
-                    generationParams = params,
-                )
-                history.add(entry)
-                _ui.update {
-                    it.copy(
-                        isGenerating = false,
-                        progress = 1f,
-                        stage = "完了",
-                        result = GenerationResultUi(
-                            file = result.file,
-                            historyId = entry.id,
-                            text = text,
-                            engineLabel = result.engineLabel,
-                            isStub = result.isStub,
-                            durationMs = result.durationMs,
-                            notes = result.notes,
-                        ),
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                _ui.update { it.copy(isGenerating = false, progress = 0f, stage = "") }
-                messages.show("生成をキャンセルしました")
-            } catch (t: Throwable) {
-                _ui.update { it.copy(isGenerating = false, progress = 0f, stage = "") }
-                messages.show(t.message ?: "音声の生成に失敗しました")
-            }
-        }
+        generation.start(
+            request = request,
+            meta = GenerationRequestMeta(
+                text = text,
+                referenceName = state.reference?.displayName,
+                globalTags = state.globalTags,
+            ),
+        )
     }
 
     fun cancelGeneration() {
-        generationJob?.cancel()
-        engines.cancelActive()
-        generationJob = null
+        generation.cancel()
     }
+
+    /** Persist that the notification-permission prompt was shown (asked once only). */
+    fun setNotificationsAsked() = settings.update { it.copy(notificationsAsked = true) }
+
+    private fun GenerationOutcome.toGenerationResultUi(): GenerationResultUi = GenerationResultUi(
+        file = file,
+        historyId = historyId,
+        text = text,
+        engineLabel = engineLabel,
+        isStub = isStub,
+        durationMs = durationMs,
+        notes = notes,
+    )
 
     fun toggleResultPlayback() {
         val result = _ui.value.result ?: return
@@ -475,8 +485,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         recorder.release()
-        generationJob?.cancel()
-        engines.cancelActive()
+        // Generation is process-owned (GenerationController + foreground service):
+        // closing this screen must not cancel it. The notification offers cancel.
         recordJob?.cancel()
     }
 

@@ -30,7 +30,7 @@ UI・参照音声の選択/録音・タグ入力・キャプション・履歴�
 | 参照音声：録音（最大120秒） | 動作（AAC / 48 kHz / mono） |
 | 参照音声：プレビュー再生・クリア | 動作 |
 | 参照音声を話者条件に使用 | 動作（`speech_voice_add`、最大120秒） |
-| 生成（進捗・ステージ表示・キャンセル） | speech.cpp のCPU推論で動作 |
+| 生成（進捗・ステージ表示・キャンセル） | speech.cpp のCPU推論で動作（フォアグラウンドサービスでバックグラウンド継続） |
 | 生成結果の再生 / WAV保存 | 動作（`Music/IrodoriTTS/`） |
 | ミニプレイヤー / Now Playing | 動作（波形・シーク・前後移動・保存・削除） |
 | 履歴（最大100件、再生・保存・削除・復元） | 動作（行タップで再生 / ⋮ メニュー） |
@@ -206,6 +206,8 @@ app/src/main/java/dev/irodori/tts/
 │   ├── AppContainer.kt        プロセス内シングルトン
 │   ├── SettingsRepository.kt  SharedPreferences + StateFlow（生成パラメータ、エンジン、パックURL）
 │   ├── ModelPackManager.kt    GGUFインポート（コピー / SHA-256 / サイズ・空き容量 / 進捗）
+│   ├── GenerationController.kt プロセス所有の生成（履歴記録・キャンセル）
+│   ├── GenerationService.kt   フォアグラウンドサービス（進捗・完了通知）
 │   ├── HistoryRepository.kt   history.json（最大100件、グローバルタグ/生成パラメータ）
 │   ├── TagParser.kt           グローバル/本文内タグの解析・削除・直列化
 │   ├── AudioPlayer.kt         MediaPlayer + AudioFocus ラッパ（アプリ全体で1つ）
@@ -247,7 +249,7 @@ UI 側はエンジンの違いを知りません。
 
 1. 設定 › モデル（GGUF）で端末内の `Irodori-TTS-1.3B-v5-Q8_0.gguf` などを選択してインポート
 2. `ModelPackManager` がコピーしながら SHA-256 を計算し、GGUF マジックと公開ハッシュを検証して `files/packs/content/` に配置
-3. `GenerationViewModel` → `SpeechCppIrodoriEngine.synthesize()`
+3. `GenerationController` → `SpeechCppIrodoriEngine.synthesize()`（フォアグラウンドサービスで背景継続、画面は状態を観測のみ）
 4. 初回だけ `speech_model_load()`。以降はハンドルを再利用
 5. 参照音声があれば `AudioPcm` で 16-bit mono WAV に変換し、`speech_voice_add()`
 6. `speech_synthesize()` の音声コールバックが float チャンクを返す
@@ -314,7 +316,7 @@ ZIP パックの展開経路は旧 ONNX 資産との互換のために残して�
   3.32 秒の音声に約 28.6 秒かかりました。これは APK の実機性能ではありません。
 - 参照音声は最大120秒に切り詰め、16-bit mono WAV に変換してから使います。
   参照音声と Voice Caption を同時に入力した場合は参照音声を優先します。
-- 生成中にアプリを離れると停止することがあります（フォアグラウンドサービス未実装）。
+- 生成はフォアグラウンドサービス（`mediaProcessing` / `dataSync`）で継続します。通知からキャンセルできます。プロセスが強制終了された場合は中断します。
 - モデルのインポート（コピー）も、プロセスが終了すると中断します。再度選択し直してください。
 - 履歴は100件で古いものから消えます。音声ファイルは履歴削除時に消えます。
 - release APK は debug キー署名です。ストア配布には使わないでください。

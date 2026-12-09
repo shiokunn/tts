@@ -68,6 +68,10 @@ Updated: 2026-12-09
   - Implementation: raised the Generate pager max height from 280dp to 520dp so the Style/Voice caption panels (description + 3-line field + all example chips) are fully visible without scrolling inside the box at standard font sizes; the panels' internal scroll remains only as a large-font fallback.
   - Verification: `:app:compileDebugKotlin` passed. On-device layout at normal/large font scales is not yet verified.
 
+- [x] Phase 14: v0.4.0 background generation (foreground service)
+  - Implementation: moved generation ownership from `GenerationViewModel` into a process-wide `GenerationController` (VM only mirrors state and reports each terminal event once; `onCleared` no longer cancels). Added `GenerationService` FGS (`mediaProcessing` on API 35+, `dataSync` fallback below) with ongoing progress notification + cancel action, completion/failure notification only when the app is backgrounded, `onTimeout` cancel/stop, and persisted one-time `POST_NOTIFICATIONS` prompt at the first generation tap. Manifest: FGS permissions + service declaration.
+  - Verification: `:app:compileDebugKotlin` passed. Background completion, notification behavior, and the API 34 dual-type declaration are not yet verified on a device.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

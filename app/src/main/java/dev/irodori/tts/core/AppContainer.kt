@@ -12,4 +12,7 @@ class AppContainer(context: Context) {
     val history = HistoryRepository(context)
     val player = AudioPlayer(context.applicationContext, messages)
     val engines = EngineProvider(context, settings, packs)
+
+    /** Process-wide generation owner; survives any screen/ViewModel lifetime. */
+    val generation = GenerationController(context, engines, history)
 }

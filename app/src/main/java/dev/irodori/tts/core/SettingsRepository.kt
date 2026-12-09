@@ -49,6 +49,8 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val packUrl: String = ModelPackDefaults.DEFAULT_URL,
     val packSha256: String = ModelPackDefaults.DEFAULT_SHA256,
+    /** Whether the POST_NOTIFICATIONS prompt has been shown at a generation tap. */
+    val notificationsAsked: Boolean = false,
 ) {
     fun toGenerationParams(): GenerationParams = GenerationParams(
         steps = steps,
@@ -84,6 +86,7 @@ class SettingsRepository(context: Context) {
         }.getOrDefault(ThemeMode.SYSTEM),
         packUrl = prefs.getString(KEY_PACK_URL, ModelPackDefaults.DEFAULT_URL).orEmpty(),
         packSha256 = prefs.getString(KEY_PACK_SHA, ModelPackDefaults.DEFAULT_SHA256).orEmpty(),
+        notificationsAsked = prefs.getBoolean(KEY_NOTIFICATIONS_ASKED, false),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -107,6 +110,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_THEME_MODE, value.themeMode.name)
             .putString(KEY_PACK_URL, value.packUrl)
             .putString(KEY_PACK_SHA, value.packSha256)
+            .putBoolean(KEY_NOTIFICATIONS_ASKED, value.notificationsAsked)
             .apply()
     }
 
@@ -123,5 +127,6 @@ class SettingsRepository(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_PACK_URL = "pack_url"
         const val KEY_PACK_SHA = "pack_sha256"
+        const val KEY_NOTIFICATIONS_ASKED = "notifications_asked"
     }
 }

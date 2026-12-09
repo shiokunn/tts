@@ -1,6 +1,7 @@
 package dev.irodori.tts.ui.screens
 
 import android.Manifest
+import android.os.Build
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -124,6 +125,24 @@ fun GenerateScreen(
         vm.playback.map { it.playing }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
     val settings by vm.settingsState.collectAsStateWithLifecycle()
+
+    // Ask once (persisted) at the first generation tap. Denial only hides the
+    // progress/completion notifications; generation itself proceeds regardless.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    val requestGenerate: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            !settings.notificationsAsked &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            vm.setNotificationsAsked()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        vm.generate()
+    }
     val inlineTags = remember(ui.text.text) { TagParser.parse(ui.text.text) }
     var actionBarHeightPx by remember { mutableIntStateOf(0) }
     var actionBarVisible by remember { mutableStateOf(true) }
@@ -538,7 +557,7 @@ fun GenerateScreen(
                     settings = settings,
                     ui = ui,
                     onOpenSettings = onOpenSettings,
-                    onGenerate = vm::generate,
+                    onGenerate = requestGenerate,
                     modifier = Modifier.onSizeChanged { actionBarHeightPx = it.height },
                 )
             }
