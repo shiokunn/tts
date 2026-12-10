@@ -3,6 +3,7 @@ package dev.irodori.tts.ui.screens
 import android.Manifest
 import android.os.Build
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -163,6 +164,7 @@ fun GenerateScreen(
     var globalTagDraft by rememberSaveable { mutableStateOf("") }
     var activeTag by remember { mutableStateOf<String?>(null) }
     var infoPage by remember { mutableStateOf<InfoPage?>(null) }
+    BackHandler(enabled = infoPage != null) { infoPage = null }
     LaunchedEffect(activeTag) {
         if (activeTag != null) {
             delay(420)

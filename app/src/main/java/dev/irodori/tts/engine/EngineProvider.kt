@@ -133,19 +133,19 @@ class EngineProvider(
                 )
                 pack is PackState.Ready && !nativeAvailable -> EngineStatus(
                     label = "Irodori v5 スタブ",
-                    detail = "GGUFはありますがネイティブライブラリを読み込めないため、スタブを使用します。",
+                    detail = "ネイティブを読み込めないためスタブを使用します。",
                     packReady = true,
                     isStub = true,
                 )
                 pack is PackState.Ready -> EngineStatus(
                     label = "Irodori v5 スタブ",
-                    detail = "旧パックにはGGUFがありません。設定 › モデル（GGUF）からインポートしてください。",
+                    detail = "GGUFがありません。設定からインポートしてください。",
                     packReady = true,
                     isStub = true,
                 )
                 else -> EngineStatus(
                     label = "簡易読み上げ（端末TTS・モデル未準備）",
-                    detail = "設定 › モデル（GGUF）からインポートすると speech.cpp に切り替わります。",
+                    detail = "インポートすると speech.cpp に切り替わります。",
                     packReady = false,
                     isStub = true,
                 )

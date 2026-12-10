@@ -55,6 +55,13 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.7.1",
+        listOf(
+            "戻るボタンで前の画面へ戻るよう改善",
+            "アプリ情報表示中は下部バーを非表示に変更",
+        ),
+    ),
+    ReleaseEntry(
         "v0.7.0",
         listOf(
             "設定画面をセクション式（アコーディオン）に再構成",
@@ -201,8 +208,7 @@ fun SupportedModelsScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionTitle(title = "モデル未取り込み時")
                     Text(
-                        text = "端末TTS／スタブにフォールバックします（Irodoriモデルでの生成ではありません）。" +
-                            "生成は設定 › 推論エンジンでも切り替えられます。",
+                        text = "未取り込み時は端末TTS／スタブで生成します。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -288,7 +294,7 @@ private fun ModelDownloadCard(
                 )
             }
             else -> GlassButton(
-                label = if (installedHere != null) "入れ替えダウンロード" else "ダウンロード",
+                label = if (installedHere != null) "入れ替え" else "ダウンロード",
                 icon = Icons.Rounded.Download,
                 accent = true,
                 enabled = !busy,
@@ -369,14 +375,7 @@ fun AboutScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "モデル未取り込み時は端末TTS／スタブにフォールバックします。" +
-                            "speech.cpp のCPU推論は初回にモデル読み込みの時間がかかります。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "声の複製は本人の同意がある音声のみに使用してください。生成音声を公開する" +
-                            "場合は合成音声であることを明示してください。",
+                        text = "声の複製は同意のある音声のみに使用してください。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

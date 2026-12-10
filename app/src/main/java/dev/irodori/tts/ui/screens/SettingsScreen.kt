@@ -43,6 +43,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +93,7 @@ private enum class SettingsSection {
 fun SettingsScreen(
     bottomContentPadding: Dp = 0.dp,
     onBottomUiVisibilityChange: (Boolean) -> Unit = {},
+    onAboutOpenChange: (Boolean) -> Unit = {},
     vm: SettingsViewModel = viewModel(),
 ) {
     val settings by vm.state.collectAsStateWithLifecycle()
@@ -109,6 +112,11 @@ fun SettingsScreen(
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    DisposableEffect(showAbout) {
+        onAboutOpenChange(showAbout)
+        onDispose { onAboutOpenChange(false) }
+    }
+    BackHandler(enabled = showAbout) { showAbout = false }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -170,8 +178,7 @@ fun SettingsScreen(
                     onToggle = { selectSection(SettingsSection.Model) },
                 ) {
                     Text(
-                        text = "端末に保存済みのGGUFファイルを選んで取り込みます。" +
-                            "対応モデル画面から直接ダウンロードすることもできます。",
+                        text = "ファイルを取り込むか、モデル画面でダウンロードできます。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -190,7 +197,7 @@ fun SettingsScreen(
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             GlassButton(
-                                label = if (pack is PackState.Ready) "モデルを入れ替え" else "GGUFをインポート",
+                                label = if (pack is PackState.Ready) "入れ替え" else "GGUFをインポート",
                                 icon = Icons.Rounded.FileUpload,
                                 accent = true,
                                 onClick = { importLauncher.launch(arrayOf("*/*")) },
@@ -215,9 +222,7 @@ fun SettingsScreen(
                         TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
                     }
                     Text(
-                        text = "モデルファイルは端末内に保存されます（サイズは量子化により異なります）。" +
-                            "APKには同梱しません。ライセンス: ${ModelPackDefaults.LICENSE}。" +
-                            "声の複製は同意済みの音声だけに使ってください。",
+                        text = "端末に保存されます。ライセンス: ${ModelPackDefaults.LICENSE}。複製は同意のある音声のみに。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -424,8 +429,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "自動では GGUF があるとき speech.cpp（CPU）を使います。" +
-                            "参照音声は最大120秒で話者条件に使い、未指定ならキャプションで声を指定します。",
+                        text = "自動では、GGUFがあるとき speech.cpp を使います。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -654,7 +658,7 @@ private fun PackStateView(pack: PackState) {
                 color = MaterialTheme.colorScheme.tertiary,
             )
             val model = pack.modelFile
-            PackHint(model?.absolutePath ?: "GGUFが見つかりません（旧ONNXパック）")
+            PackHint(model?.name ?: "GGUFが見つかりません")
         }
 
         is PackState.Failed -> {
