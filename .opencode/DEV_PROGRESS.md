@@ -116,6 +116,10 @@ Updated: 2026-12-09
   - Implementation: Back now navigates instead of exiting everywhere (info pages close to their host screen, About closes to Settings, non-home tabs return to Generate; Generate itself exits as usual). Settings reports About open/closed to AppRoot (DisposableEffect, reset on dispose) so the bottom bar hides while About is shown. Shortened UI text across settings/info screens (model/engine explanations, fallback + license notes, ready path now shows the file name only) and shortened replace buttons to 「入れ替え」.
   - Verification: `:app:compileDebugKotlin` passed; device checks after install (About back, tab back, bottom-bar hiding).
 
+- [x] Phase 25: v0.7.2 supported-models trim (no quant choice), stub removed from engine selection; Zonos investigated
+  - Implementation: supported-models screen now lists only Irodori-TTS v5-Small (Q8_0) and Qwen3-TTS 0.6B CustomVoice (Q8_0), one fixed quantization per model with no selector (MF entries removed). Engine dropdown no longer offers スタブ (enum/internal fallback kept; a persisted STUB selection is displayed as-is and never silently rewritten). Zonos investigation: neither the pinned speech.cpp (2ed21e9) nor upstream main has a zonos family (SPEECH_ALL_FAMILIES is identical), and the published ZONOS3-Mini GGUFs (ggml-org) target other engines and split backbone/mmproj files, so it cannot be loaded by this app's engine today; it was therefore not listed. Making Zonos usable would require implementing a new speech.cpp family (separate large task).
+  - Verification: `:app:compileDebugKotlin` passed; device checks after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

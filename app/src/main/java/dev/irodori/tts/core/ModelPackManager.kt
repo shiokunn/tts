@@ -484,14 +484,14 @@ object ModelPackDefaults {
     )
 
     private const val HF_V5 = "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/main/"
-    private const val HF_MF = "https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-MF-GGUF/resolve/main/"
     private const val HF_QWEN06 =
         "https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/"
 
     /**
      * Smartphone-sized picks that speech.cpp supports and that were verified to
-     * synthesize with this app's engine options. Sizes/SHA-256 are the published
-     * file metadata; downloads are verified against them before install.
+     * synthesize with this app's engine options. One fixed quantization per model
+     * (no user selection): sizes/SHA-256 are the published file metadata and
+     * downloads are verified against them before install.
      */
     val DOWNLOADABLE_MODELS: List<DownloadableModel> = listOf(
         DownloadableModel(
@@ -501,46 +501,10 @@ object ModelPackDefaults {
             1_658_369_632L, "推奨",
         ),
         DownloadableModel(
-            "Irodori-TTS-1.3B-v5-Q6_K.gguf", "Irodori-TTS v5-Small",
-            HF_V5 + "Irodori-TTS-1.3B-v5-Q6_K.gguf",
-            "5136a9b51c62b455e46510eac08bd2678dd7d859d690c94a816e461a95482a74",
-            1_394_951_520L,
-        ),
-        DownloadableModel(
-            "Irodori-TTS-1.3B-v5-Q5_K.gguf", "Irodori-TTS v5-Small",
-            HF_V5 + "Irodori-TTS-1.3B-v5-Q5_K.gguf",
-            "69bda22a917dad8bae66084643f444329b1d4d67e5c28e3069efaf2f0cf407aa",
-            1_250_495_200L,
-        ),
-        DownloadableModel(
-            "Irodori-TTS-1.3B-v5-Q4_K.gguf", "Irodori-TTS v5-Small",
-            HF_V5 + "Irodori-TTS-1.3B-v5-Q4_K.gguf",
-            "aa211fe4f6da4f21fedf19099e4b468c06401aedf633d9c382dc88933c45e0f3",
-            1_114_537_056L, "軽量",
-        ),
-        DownloadableModel(
-            "Irodori-TTS-866M-MF-v4.1-Q8_0.gguf", "Irodori-TTS 866M MF v4.1",
-            HF_MF + "Irodori-TTS-866M-MF-v4.1-Q8_0.gguf",
-            "2d161b0bbcd74f906f6b07e03d031075f8ae916db1b8bd4daf16cb37b451086a",
-            1_207_133_984L, "高速生成（4ステップ）",
-        ),
-        DownloadableModel(
-            "Irodori-TTS-866M-MF-v4.1-Q4_K.gguf", "Irodori-TTS 866M MF v4.1",
-            HF_MF + "Irodori-TTS-866M-MF-v4.1-Q4_K.gguf",
-            "1913bf74000a3300c703eb91c985a4e5c4d7a2bbeb0cc7fe07d1583c4fea9729",
-            863_926_048L, "高速・軽量",
-        ),
-        DownloadableModel(
             "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", "Qwen3-TTS 0.6B CustomVoice",
             HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf",
             "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6",
             1_213_534_464L, "推奨",
-        ),
-        DownloadableModel(
-            "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf", "Qwen3-TTS 0.6B CustomVoice",
-            HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf",
-            "67cbe04239d079d3e3649a054258b8cf1553a99a03cc5b38d57350c6905e4cbd",
-            760_680_704L, "軽量",
         ),
     )
 }

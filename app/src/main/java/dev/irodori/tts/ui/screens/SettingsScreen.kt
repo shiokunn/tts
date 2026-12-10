@@ -403,7 +403,14 @@ fun SettingsScreen(
 
             item {
                 val speechAvailable = SpeechCppNative.available
-                val modes = EngineMode.entries
+                // Stub is no longer offered as a selectable engine (it remains only
+                // as an internal fallback). A persisted STUB selection is kept as-is
+                // and shown in the field until the user picks another engine.
+                val modes = listOf(
+                    EngineMode.AUTO,
+                    EngineMode.SPEECH_CPP,
+                    EngineMode.SYSTEM,
+                )
                 SettingsAccordionSection(
                     icon = Icons.Rounded.GraphicEq,
                     title = "推論エンジン",

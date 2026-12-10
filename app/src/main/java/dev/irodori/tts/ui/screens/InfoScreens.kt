@@ -55,6 +55,13 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.7.2",
+        listOf(
+            "対応モデルを Irodori v5 / Qwen3-TTS に整理（量子化は固定）",
+            "エンジン選択からスタブを削除",
+        ),
+    ),
+    ReleaseEntry(
         "v0.7.1",
         listOf(
             "戻るボタンで前の画面へ戻るよう改善",
@@ -192,10 +199,11 @@ fun SupportedModelsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             groups.forEach { (family, models) ->
+                val model = models.first()
                 item(key = "model-$family") {
                     ModelDownloadCard(
                         family = family,
-                        models = models,
+                        model = model,
                         pack = pack,
                         busy = busy,
                         onDownload = onDownload,
@@ -224,46 +232,30 @@ fun SupportedModelsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelDownloadCard(
     family: String,
-    models: List<ModelPackDefaults.DownloadableModel>,
+    model: ModelPackDefaults.DownloadableModel,
     pack: PackState,
     busy: Boolean,
     onDownload: (ModelPackDefaults.DownloadableModel) -> Unit,
     onDelete: () -> Unit,
     onCancelDownload: () -> Unit,
 ) {
-    val installedFile = (pack as? PackState.Ready)?.modelFile?.name
-    val installedHere = models.firstOrNull { it.fileName == installedFile }
-    var selected by remember(family, installedFile) {
-        mutableStateOf<ModelPackDefaults.DownloadableModel>(installedHere ?: models.first())
-    }
+    val installed = (pack as? PackState.Ready)?.modelFile?.name == model.fileName
     val downloading = pack as? PackState.Downloading
 
     GlassCard(Modifier.fillMaxWidth()) {
-        SectionTitle(title = family, subtitle = "GGUF")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            models.forEach { model ->
-                GlassChip(
-                    label = "${model.quantization} (${formatBytes(model.sizeBytes)})",
-                    selected = model.fileName == selected.fileName,
-                    onClick = { selected = model },
-                )
-            }
-        }
-        InfoRow(label = "サイズ", value = formatBytes(selected.sizeBytes))
+        SectionTitle(title = family, subtitle = "GGUF (${model.quantization})")
+        InfoRow(label = "ファイル", value = model.fileName)
+        InfoRow(label = "サイズ", value = formatBytes(model.sizeBytes))
         InfoRow(label = "対応エンジン", value = "speech.cpp（CPU）")
         InfoRow(label = "ライセンス", value = "MIT")
-        if (selected.note.isNotEmpty()) {
-            InfoRow(label = "特徴", value = selected.note)
+        if (model.note.isNotEmpty()) {
+            InfoRow(label = "特徴", value = model.note)
         }
         when {
-            installedHere != null && installedHere.fileName == selected.fileName -> Row(
+            installed -> Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -275,7 +267,7 @@ private fun ModelDownloadCard(
                 )
                 GlassButton(label = "削除", onClick = onDelete)
             }
-            downloading != null && downloading.fileName == selected.fileName -> {
+            downloading != null && downloading.fileName == model.fileName -> {
                 LinearProgressIndicator(
                     progress = { downloading.progress },
                     modifier = Modifier.fillMaxWidth(),
@@ -294,11 +286,11 @@ private fun ModelDownloadCard(
                 )
             }
             else -> GlassButton(
-                label = if (installedHere != null) "入れ替え" else "ダウンロード",
+                label = if ((pack as? PackState.Ready)?.modelFile != null) "入れ替え" else "ダウンロード",
                 icon = Icons.Rounded.Download,
                 accent = true,
                 enabled = !busy,
-                onClick = { onDownload(selected) },
+                onClick = { onDownload(model) },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
