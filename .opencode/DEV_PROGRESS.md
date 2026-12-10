@@ -84,6 +84,10 @@ Updated: 2026-12-09
   - Root cause (device logcat, Android 16 / API 36): `ServiceCompat.startForeground` on API 34+ masks the foreground-service type with `0x40000FFF`, stripping the API 35 `mediaProcessing` bit (8192) to `none`; with targetSdk 36 the system then throws `InvalidForegroundServiceTypeException` inside `GenerationService.onStartCommand`, crashing the process on every generation tap. Fixed by calling framework `Service.startForeground(id, notification, type)` directly (minSdk 29) with a dataSync retry and a catch-all that stops the service instead of crashing; generation continues in the controller regardless.
   - Verification: crash reproduced from device logcat (repeated FATAL EXCEPTION at GenerationService.kt:54). Fix compiled; device re-test after install pending.
 
+- [x] Phase 18: stable CI signing key via GitHub Secrets
+  - Implementation: generated a dedicated release keystore (alias `irodori`, RSA-2048, 10000 days; certificate SHA-256 `1A:AD:66:BA:…:28:D7`) and registered GitHub Secrets `RELEASE_KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS`. CI decodes the keystore and exports `ANDROID_KEYSTORE_FILE`; `app/build.gradle.kts` signs both variants with it when present and falls back to the default debug key locally/forks. Keystore + password also saved on this device at `~/.config/irodori/` (password file mode 600; back it up somewhere durable -- losing both means future CI updates need an uninstall again).
+  - Verification: pending CI run; will compare the APK certificate SHA-256 against the keystore fingerprint.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

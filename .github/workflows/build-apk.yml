@@ -17,6 +17,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Stable signing key (see the "Prepare stable signing keystore" step).
+      # Empty on fork PRs, where Gradle falls back to the ephemeral debug key.
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -36,6 +41,18 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.1" "build-tools;37.0.0" "platform-tools" \
             "cmake;3.22.1" "ndk;27.2.12479018"
+
+      - name: Prepare stable signing keystore (from secrets)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::warning::Signing secrets are not set; falling back to the ephemeral debug key (installing a newer CI build will require uninstall)."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/signing/release.keystore" >> "$GITHUB_ENV"
 
       - name: Restore native and Gradle cache
         uses: actions/cache@v4

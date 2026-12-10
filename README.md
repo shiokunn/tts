@@ -166,8 +166,8 @@ git submodule update --init --recursive
 # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-release ビルドは debug キーで署名されます。配布用に差し替える場合は
-`app/build.gradle.kts` の `signingConfig` を自分の keystore に変更してください。
+CI の release/debug APK は GitHub Secrets の固定キー（`RELEASE_KEYSTORE_BASE64` 等）で署名されるため、CI ビルド同士は上書きインストールできます。
+シークレット未設定時（fork PR やローカル）は debug キーにフォールバックします（その場合は更新のたびにアンインストールが必要です）。
 
 > x86_64 ホスト（通常の PC）では Android 用 NDK のビルドが可能です。
 > aarch64 の Termux では SDK 同梱の CMake/NDK が x86_64 実行ファイルのため、

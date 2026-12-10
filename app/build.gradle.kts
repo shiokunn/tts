@@ -47,6 +47,34 @@ android {
         }
     }
 
+    signingConfigs {
+        // Stable CI signing: when ANDROID_KEYSTORE_FILE is set (GitHub Actions decodes
+        // the RELEASE_KEYSTORE_BASE64 secret into it), both variants sign with that
+        // keystore, so every CI build shares one signature and updates install in
+        // place. Without the env vars (local builds, fork PRs) the default debug
+        // keystore is used unchanged.
+        val ciKeystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+        val ciStorePassword = System.getenv("KEYSTORE_PASSWORD")
+        val ciKeyAlias = System.getenv("KEY_ALIAS") ?: "irodori"
+        val ciKeyPassword = System.getenv("KEY_PASSWORD") ?: ciStorePassword
+        if (!ciKeystorePath.isNullOrBlank()) {
+            getByName("debug") {
+                storeFile = file(ciKeystorePath)
+                storePassword = ciStorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
+        create("release") {
+            if (!ciKeystorePath.isNullOrBlank()) {
+                storeFile = file(ciKeystorePath)
+                storePassword = ciStorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -54,10 +82,14 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // The skeleton ships release builds signed with the debug key so that the
-            // GitHub Actions artifacts are directly installable. Swap in a real keystore
-            // for distribution (see README).
-            signingConfig = signingConfigs.getByName("debug")
+            // Stable release key in CI (see signingConfigs); debug key locally so
+            // local artifacts remain directly installable.
+            val releaseSigning = signingConfigs.getByName("release")
+            signingConfig = if (releaseSigning.storeFile != null) {
+                releaseSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
