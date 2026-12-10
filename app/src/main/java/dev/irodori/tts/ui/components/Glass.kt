@@ -16,19 +16,29 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -71,9 +81,9 @@ fun glassFill(strong: Boolean = false): Brush {
     val top = Color.White.copy(alpha = if (dark) (if (strong) 0.16f else 0.10f) else 0.58f)
     val body = surface.copy(
         alpha = if (dark) {
-            if (strong) 0.72f else 0.5f
+            if (strong) 0.72f else 0.55f
         } else {
-            if (strong) 0.9f else 0.72f
+            if (strong) 0.9f else 0.8f
         },
     )
     return Brush.verticalGradient(
@@ -373,3 +383,67 @@ fun GlassPill(
 }
 
 
+
+/**
+ * Glass-styled single-choice dropdown field. [value] is the currently selected label;
+ * [disabledOptions] indices render greyed out (used for unavailable engines, which stay
+ * visible as the current selection instead of being silently rewritten).
+ */
+@Composable
+fun GlassDropdown(
+    value: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    disabledOptions: Set<Int> = emptySet(),
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Box(modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .clip(shape)
+                .background(glassFill(), shape)
+                .border(BorderStroke(1.dp, glassBorder()), shape)
+                .clickable(role = Role.Button, onClickLabel = "選択肢を開く") { expanded = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ArrowDropDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEachIndexed { index, label ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        expanded = false
+                        onSelect(index)
+                    },
+                    enabled = index !in disabledOptions,
+                    leadingIcon = if (index == selectedIndex) {
+                        { Icon(Icons.Rounded.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+}

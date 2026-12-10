@@ -10,10 +10,10 @@ object DesignTokens {
     const val GlassHighlightAlpha = 0.15f
 
     // Shape
-    val CardCorner = 24.dp
-    val ButtonCorner = 16.dp
+    val CardCorner = 20.dp
+    val ButtonCorner = 14.dp
     val ChipCorner = 12.dp
-    val DockCorner = 28.dp
+    val DockCorner = 24.dp
     val PlayerCorner = 30.dp
 
     // Animation
@@ -26,7 +26,7 @@ object DesignTokens {
 
     // Layout
     val ScreenPadding = 18.dp
-    val SectionGap = 14.dp
+    val SectionGap = 18.dp
     val DockHeight = 68.dp
     val MiniPlayerHeight = 64.dp
 }

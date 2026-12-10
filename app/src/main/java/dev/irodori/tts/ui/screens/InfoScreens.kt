@@ -20,6 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.core.PackState
+import dev.irodori.tts.engine.SpeechCppNative
+import dev.irodori.tts.engine.EngineStatus
+import dev.irodori.tts.BuildConfig
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +54,15 @@ private data class ReleaseEntry(
 
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
+    ReleaseEntry(
+        "v0.7.0",
+        listOf(
+            "設定画面をセクション式（アコーディオン）に再構成",
+            "外観・推論エンジンをドロップダウンに変更",
+            "生成パラメータに数値直接入力（Steps）を追加",
+            "アプリ情報を独立画面に分離、モデルの削除時に確認を表示",
+        ),
+    ),
     ReleaseEntry(
         "v0.6.1",
         listOf(
@@ -283,6 +295,93 @@ private fun ModelDownloadCard(
                 onClick = { onDownload(selected) },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+}
+
+@Composable
+fun AboutScreen(
+    onBack: () -> Unit,
+    pack: PackState,
+    engine: EngineStatus,
+) {
+    val speechVersion = remember {
+        runCatching { SpeechCppNative.nativeVersion() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+    InfoScaffold(title = "アプリについて", onBack = onBack) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "バージョン")
+                    InfoRow(label = "バージョン名", value = BuildConfig.VERSION_NAME)
+                    InfoRow(label = "バージョンコード", value = BuildConfig.VERSION_CODE.toString())
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "モデル")
+                    val ready = pack as? PackState.Ready
+                    if (ready != null) {
+                        InfoRow(label = "現在のモデル", value = ready.modelFile?.name ?: "—")
+                        InfoRow(label = "サイズ", value = formatBytes(ready.sizeBytes))
+                        InfoRow(label = "状態", value = "取り込み済み")
+                    } else {
+                        Text(
+                            text = "モデルは取り込まれていません。設定 › モデル（GGUF）からインポートできます。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "エンジン")
+                    InfoRow(label = "現在のエンジン", value = engine.label)
+                    InfoRow(label = "speech.cpp", value = speechVersion ?: "—")
+                    Text(
+                        text = engine.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "コーデック")
+                    Text(
+                        text = "Semantic-DACVAE-Japanese-32dim（48 kHz）。対応モデルに内蔵されています。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "ライセンス・注意事項")
+                    Text(
+                        text = "ライセンス: MIT（アプリ本体 / 対応モデル）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "モデル未取り込み時は端末TTS／スタブにフォールバックします。" +
+                            "speech.cpp のCPU推論は初回にモデル読み込みの時間がかかります。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "声の複製は本人の同意がある音声のみに使用してください。生成音声を公開する" +
+                            "場合は合成音声であることを明示してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
