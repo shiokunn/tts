@@ -86,7 +86,7 @@ Updated: 2026-12-09
 
 - [x] Phase 18: stable CI signing key via GitHub Secrets
   - Implementation: generated a dedicated release keystore (alias `irodori`, RSA-2048, 10000 days; certificate SHA-256 `1A:AD:66:BA:…:28:D7`) and registered GitHub Secrets `RELEASE_KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS`. CI decodes the keystore and exports `ANDROID_KEYSTORE_FILE`; `app/build.gradle.kts` signs both variants with it when present and falls back to the default debug key locally/forks. Keystore + password also saved on this device at `~/.config/irodori/` (password file mode 600; back it up somewhere durable -- losing both means future CI updates need an uninstall again).
-  - Verification: pending CI run; will compare the APK certificate SHA-256 against the keystore fingerprint.
+  - Verification: CI run 48478883360 succeeded (keystore-prepare step ran); `apksigner` shows the release APK certificate SHA-256 `1aad66ba3534a8883ff7ddc6af5d47de7bab289b569876a36794f160a67228d7`, exactly the generated keystore fingerprint (the previous ephemeral-CI-key APK was `662dd41c…a7581cb2b2a65ba8d1ac6c25`). Reinstalled the stable-signed 0.4.3 on the device (one-time uninstall due to the signature change) and confirmed launch with no crashes. Local `signingReport` also confirms both variants fall back to the default debug key when the env vars are absent.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
