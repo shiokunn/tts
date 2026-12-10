@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -154,8 +155,16 @@ fun GenerateScreen(
     var actionBarHeightPx by remember { mutableIntStateOf(0) }
     var actionBarVisible by remember { mutableStateOf(true) }
     val actionBarHeight = with(LocalDensity.current) { actionBarHeightPx.toDp() }
-    val actionBarBottomPadding = if (imeVisible) 10.dp else bottomContentPadding + 10.dp
-    val showActionBar = actionBarVisible || imeVisible || ui.isGenerating
+    // Animate the IME padding switch so the bar glides with the keyboard instead
+    // of jumping when the IME opens/closes. Visibility stays scroll-driven while
+    // typing (no forced reappearance just because the keyboard opened).
+    val targetActionBarBottomPadding = if (imeVisible) 10.dp else bottomContentPadding + 10.dp
+    val actionBarBottomPadding by animateDpAsState(
+        targetValue = targetActionBarBottomPadding,
+        animationSpec = tween(220),
+        label = "actionBarBottomPadding",
+    )
+    val showActionBar = actionBarVisible || ui.isGenerating
 
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
     var showTagHelp by rememberSaveable { mutableStateOf(false) }

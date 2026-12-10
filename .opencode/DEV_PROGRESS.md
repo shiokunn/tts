@@ -132,6 +132,10 @@ Updated: 2026-12-09
   - Implementation: deleted the モデル未取り込み時 card (including the source line) from SupportedModelsScreen per request; model cards, download/install/delete behavior unchanged.
   - Verification: `:app:compileDebugKotlin` passed; device verification limited to install + launch per request.
 
+- [x] Phase 29: v0.8.3 action-bar behavior while typing (IME)
+  - Implementation: the fixed generate bar no longer jumps when the keyboard opens/closes (bottom padding now animates via animateDpAsState instead of switching instantly at IME start, staying in sync with the IME inset animation), and opening the keyboard no longer force-shows a scroll-hidden bar (visibility remains scroll-driven; generation still forces it visible). Includes Phase 28 (fallback/source card removal; its CI was superseded by this push).
+  - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

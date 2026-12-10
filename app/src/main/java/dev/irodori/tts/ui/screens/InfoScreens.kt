@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.3",
+        listOf(
+            "文字入力時の下部バーの動きを滑らかに改善",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.2",
         listOf(
             "対応モデル画面の不要な説明を削除",
