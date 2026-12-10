@@ -12,6 +12,7 @@ import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.AudioRecorder
 import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.GenerationOutcome
+import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.GenerationRequestMeta
 import dev.irodori.tts.core.HistoryEntry
 import dev.irodori.tts.core.PackState
@@ -443,6 +444,13 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelGeneration() {
         generation.cancel()
     }
+
+    fun downloadModel(model: ModelPackDefaults.DownloadableModel) =
+        packs.download(model.url, model.sha256, model.sizeBytes)
+
+    fun deletePack() = packs.delete()
+
+    fun cancelPackDownload() = packs.cancel()
 
     /** Persist that the notification-permission prompt was shown (asked once only). */
     fun setNotificationsAsked() = settings.update { it.copy(notificationsAsked = true) }

@@ -3,6 +3,7 @@
 
 #include <speech.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -31,6 +32,8 @@ struct ModelHandle {
     std::mutex request_mutex;
     speech_request * request = nullptr;
     std::atomic<bool> cancel{false};
+
+    std::vector<std::string> voice_names;
 
     std::mutex voice_mutex;
     std::unordered_map<std::string, std::string> voices;
@@ -274,11 +277,26 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     pending_model = model;
 
     int sample_rate = 48000;
+    std::vector<std::string> voice_names;
     speech_model_info * info = nullptr;
     if (speech_model_get_info(model, &info) == SPEECH_OK && info) {
         const int rate = speech_model_info_sample_rate(info);
         if (rate > 0) sample_rate = rate;
+        const size_t voice_count = speech_model_info_voice_count(info);
+        for (size_t i = 0; i < voice_count; ++i) {
+            const char * name = speech_model_info_voice_name(info, i);
+            if (name && *name) voice_names.emplace_back(name);
+        }
         speech_model_info_free(info);
+    }
+    {
+        std::string joined;
+        for (const std::string & voice_name : voice_names) {
+            if (!joined.empty()) joined += ",";
+            joined += voice_name;
+        }
+        __android_log_write(
+            ANDROID_LOG_INFO, kLogTag, ("model voices: " + joined).c_str());
     }
 
     auto * handle = new (std::nothrow) ModelHandle();
@@ -289,6 +307,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     }
     handle->model = model;
     handle->sample_rate = sample_rate;
+    handle->voice_names = std::move(voice_names);
     pending_model = nullptr;
     return static_cast<jlong>(reinterpret_cast<intptr_t>(handle));
     } catch (const std::exception & error) {
@@ -456,14 +475,22 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         return g_last_status;
     }
     if (native_reference.empty()) {
-        if (!set_option_string(request, "voice", "none", "voice")) {
+        // Models with named speakers only (e.g. Qwen3-TTS CustomVoice) have no "none"
+        // voice and reject it at synthesis time. Fall back to their first speaker in
+        // that case; caption-based selection only applies to models that take "none".
+        const bool noneIsVoice = model->voice_names.empty() ||
+            std::find(model->voice_names.begin(), model->voice_names.end(), "none") !=
+                model->voice_names.end();
+        const std::string voice_name = noneIsVoice
+            ? "none"
+            : (model->voice_names.empty() ? std::string("none") : model->voice_names.front());
+        if (!set_option_string(request, "voice", voice_name.c_str(), "voice")) {
             cleanup();
             return g_last_status;
         }
-        if (!native_voice_caption.empty() &&
+        if (noneIsVoice && !native_voice_caption.empty() &&
             !set_option_string(request, "voice_caption", native_voice_caption, "voice_caption")) {
-            cleanup();
-            return g_last_status;
+            clear_error();
         }
     } else {
         const std::string voice = voice_for_reference(model, native_reference);
@@ -477,32 +504,29 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
             return g_last_status;
         }
     }
+    // Optional knobs: some families reject options they do not take (e.g. Irodori MF
+    // has no guidance scales). Ignore those and fall back to the family defaults
+    // instead of failing the whole synthesis. Only text/language/voice stay fatal.
     if (!native_instructions.empty() &&
         !set_option_string(request, "instructions", native_instructions, "instructions")) {
-        cleanup();
-        return g_last_status;
+        clear_error();
     }
-    if (!set_option_int(request, "steps", steps, "steps") ||
-        !set_option_float(request, "cfg_scale_text", cfg_text, "cfg_scale_text") ||
-        !set_option_float(request, "cfg_scale_instructions", cfg_style, "cfg_scale_instructions") ||
-        !set_option_float(request, "cfg_scale_tag", cfg_tag, "cfg_scale_tag") ||
-        !set_option_float(request, "duration_scale", duration_scale, "duration_scale") ||
-        !set_option_int(request, "seed", seed, "seed")) {
-        cleanup();
-        return g_last_status;
-    }
+    if (!set_option_int(request, "steps", steps, "steps")) clear_error();
+    if (!set_option_float(request, "cfg_scale_text", cfg_text, "cfg_scale_text")) clear_error();
+    if (!set_option_float(request, "cfg_scale_instructions", cfg_style, "cfg_scale_instructions")) clear_error();
+    if (!set_option_float(request, "cfg_scale_tag", cfg_tag, "cfg_scale_tag")) clear_error();
+    if (!set_option_float(request, "duration_scale", duration_scale, "duration_scale")) clear_error();
+    if (!set_option_int(request, "seed", seed, "seed")) clear_error();
     // speech.cpp rejects cfg_scale_speaker when the request has no reference voice, and
     // cfg_scale_voice_caption only applies to a caption. Send exactly the guidance that
     // the active conditioning path uses.
     if (!native_reference.empty()) {
         if (!set_option_float(request, "cfg_scale_speaker", cfg_voice, "cfg_scale_speaker")) {
-            cleanup();
-            return g_last_status;
+            clear_error();
         }
     } else if (!native_voice_caption.empty()) {
         if (!set_option_float(request, "cfg_scale_voice_caption", cfg_voice, "cfg_scale_voice_caption")) {
-            cleanup();
-            return g_last_status;
+            clear_error();
         }
     }
     status = speech_request_set_progress(request, progress_callback, &sink);

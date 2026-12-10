@@ -100,6 +100,10 @@ Updated: 2026-12-09
   - Implementation: removed the explicit NSFW mention from the in-app release notes (v0.4.4 entry); supported-models list now only presents verified, actually-published Irodori-TTS v5 GGUF quantizations that speech.cpp supports, and Hugging Face account handles were removed from in-app attribution lines (Settings about section + supported-models source line). The planned v5-Small-MF mention was dropped from the Settings about text (not an existing model). Tag chips added in v0.4.4 are unchanged.
   - Verification: `:app:compileDebugKotlin` passed; device screens checked after install.
 
+- [x] Phase 22: v0.6.0 direct model download from the supported-models screen
+  - Implementation: curated smartphone-sized, speech.cpp-supported GGUFs (verified to synthesize with this app's engine options on the host: Irodori v5-Small quants, Irodori 866M MF v4.1 Q8_0/Q4_K, Qwen3-TTS 0.6B CustomVoice Q8_0/Q4_K; Drama-3/Haru excluded as far too large) into `ModelPackDefaults.DOWNLOADABLE_MODELS` with published size/SHA-256. Each card on the supported-models screen now downloads directly (Range resume, size/SHA verification, free-space check, progress + cancel, installed state + delete); file import in Settings remains available. JNI robustness for cross-family use: sampling/CFG options a family does not take are now ignored (family defaults apply), and models with named speakers only (no "none" voice, e.g. Qwen3-TTS) fall back to their first speaker.
+  - Verification: host (Termux) synthesis succeeded for MF Q8_0 (48kHz) and Qwen3-TTS 0.6B Q8_0 (24kHz) through the same JNI options the app sends; `:app:compileDebugKotlin` passed. On-device download + generation check after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

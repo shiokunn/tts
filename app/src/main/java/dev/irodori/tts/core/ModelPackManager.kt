@@ -31,7 +31,12 @@ sealed interface PackState {
 
     data object NotConfigured : PackState
     data object Idle : PackState
-    data class Downloading(val downloaded: Long, val total: Long, val bytesPerSecond: Long) : PackState {
+    data class Downloading(
+        val downloaded: Long,
+        val total: Long,
+        val bytesPerSecond: Long,
+        val fileName: String = "",
+    ) : PackState {
         val progress: Float
             get() = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
     }
@@ -105,7 +110,11 @@ class ModelPackManager(
         }
     }
 
-    fun download(url: String = settings.state.value.packUrl, sha256: String = settings.state.value.packSha256) {
+    fun download(
+        url: String = settings.state.value.packUrl,
+        sha256: String = settings.state.value.packSha256,
+        expectedBytes: Long = ModelPackDefaults.expectedBytesFor(url),
+    ) {
         if (job?.isActive == true) return
         val normalizedUrl = url.trim()
         val normalizedSha = sha256.trim().ifEmpty {
@@ -119,7 +128,6 @@ class ModelPackManager(
         job = scope.launch {
             try {
                 packsDir.mkdirs()
-                val expectedBytes = ModelPackDefaults.expectedBytesFor(normalizedUrl)
                 ensureFreeSpace(expectedBytes)
                 val previousUrl = runCatching { partUrlFile.readText() }.getOrDefault("")
                 if (previousUrl != normalizedUrl) {
@@ -128,7 +136,9 @@ class ModelPackManager(
                 }
                 val existingBytes = if (partFile.exists()) partFile.length() else 0L
                 if (expectedBytes <= 0 || existingBytes != expectedBytes) {
-                    downloadToPartFile(normalizedUrl, expectedBytes)
+                    val downloadFileName =
+                        normalizedUrl.substringAfterLast('/').substringBefore('?')
+                    downloadToPartFile(normalizedUrl, expectedBytes, downloadFileName)
                 }
                 if (expectedBytes > 0 && partFile.length() != expectedBytes) {
                     throw IllegalStateException(
@@ -272,7 +282,7 @@ class ModelPackManager(
         }
     }
 
-    private suspend fun downloadToPartFile(url: String, expectedBytes: Long) {
+    private suspend fun downloadToPartFile(url: String, expectedBytes: Long, fileName: String) {
         val existing = if (partFile.exists()) partFile.length() else 0L
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
@@ -303,7 +313,7 @@ class ModelPackManager(
         var speed = 0L
         var lastTick = SystemClock.elapsedRealtime()
         var lastBytes = start
-        _state.value = PackState.Downloading(downloaded, total, 0)
+        _state.value = PackState.Downloading(downloaded, total, 0, fileName)
 
         connection.inputStream.use { input ->
             FileOutputStream(partFile, append).use { output ->
@@ -319,13 +329,13 @@ class ModelPackManager(
                         speed = ((downloaded - lastBytes) * 1000L / (now - lastTick)).coerceAtLeast(0)
                         lastTick = now
                         lastBytes = downloaded
-                        _state.value = PackState.Downloading(downloaded, total, speed)
+                        _state.value = PackState.Downloading(downloaded, total, speed, fileName)
                     }
                 }
             }
         }
         connection.disconnect()
-        _state.value = PackState.Downloading(downloaded, total, speed)
+        _state.value = PackState.Downloading(downloaded, total, speed, fileName)
         if (total > 0 && downloaded < total) {
             throw IllegalStateException("ダウンロードが途中で終了しました ($downloaded/$total)")
         }
@@ -462,4 +472,75 @@ object ModelPackDefaults {
 
     fun knownFor(fileName: String): KnownGguf? =
         KNOWN_GGUFS.firstOrNull { it.fileName.equals(fileName.trim(), ignoreCase = true) }
+
+    /** A directly downloadable GGUF offered on the supported-models screen. */
+    data class DownloadableModel(
+        val fileName: String,
+        val family: String,
+        val url: String,
+        val sha256: String,
+        val sizeBytes: Long,
+        val note: String = "",
+    )
+
+    private const val HF_V5 = "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/main/"
+    private const val HF_MF = "https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-MF-GGUF/resolve/main/"
+    private const val HF_QWEN06 =
+        "https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/"
+
+    /**
+     * Smartphone-sized picks that speech.cpp supports and that were verified to
+     * synthesize with this app's engine options. Sizes/SHA-256 are the published
+     * file metadata; downloads are verified against them before install.
+     */
+    val DOWNLOADABLE_MODELS: List<DownloadableModel> = listOf(
+        DownloadableModel(
+            "Irodori-TTS-1.3B-v5-Q8_0.gguf", "Irodori-TTS v5-Small",
+            HF_V5 + "Irodori-TTS-1.3B-v5-Q8_0.gguf",
+            "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7",
+            1_658_369_632L, "推奨",
+        ),
+        DownloadableModel(
+            "Irodori-TTS-1.3B-v5-Q6_K.gguf", "Irodori-TTS v5-Small",
+            HF_V5 + "Irodori-TTS-1.3B-v5-Q6_K.gguf",
+            "5136a9b51c62b455e46510eac08bd2678dd7d859d690c94a816e461a95482a74",
+            1_394_951_520L,
+        ),
+        DownloadableModel(
+            "Irodori-TTS-1.3B-v5-Q5_K.gguf", "Irodori-TTS v5-Small",
+            HF_V5 + "Irodori-TTS-1.3B-v5-Q5_K.gguf",
+            "69bda22a917dad8bae66084643f444329b1d4d67e5c28e3069efaf2f0cf407aa",
+            1_250_495_200L,
+        ),
+        DownloadableModel(
+            "Irodori-TTS-1.3B-v5-Q4_K.gguf", "Irodori-TTS v5-Small",
+            HF_V5 + "Irodori-TTS-1.3B-v5-Q4_K.gguf",
+            "aa211fe4f6da4f21fedf19099e4b468c06401aedf633d9c382dc88933c45e0f3",
+            1_114_537_056L, "軽量",
+        ),
+        DownloadableModel(
+            "Irodori-TTS-866M-MF-v4.1-Q8_0.gguf", "Irodori-TTS 866M MF v4.1",
+            HF_MF + "Irodori-TTS-866M-MF-v4.1-Q8_0.gguf",
+            "2d161b0bbcd74f906f6b07e03d031075f8ae916db1b8bd4daf16cb37b451086a",
+            1_207_133_984L, "高速生成（4ステップ）",
+        ),
+        DownloadableModel(
+            "Irodori-TTS-866M-MF-v4.1-Q4_K.gguf", "Irodori-TTS 866M MF v4.1",
+            HF_MF + "Irodori-TTS-866M-MF-v4.1-Q4_K.gguf",
+            "1913bf74000a3300c703eb91c985a4e5c4d7a2bbeb0cc7fe07d1583c4fea9729",
+            863_926_048L, "高速・軽量",
+        ),
+        DownloadableModel(
+            "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", "Qwen3-TTS 0.6B CustomVoice",
+            HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf",
+            "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6",
+            1_213_534_464L, "推奨",
+        ),
+        DownloadableModel(
+            "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf", "Qwen3-TTS 0.6B CustomVoice",
+            HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf",
+            "67cbe04239d079d3e3649a054258b8cf1553a99a03cc5b38d57350c6905e4cbd",
+            760_680_704L, "軽量",
+        ),
+    )
 }

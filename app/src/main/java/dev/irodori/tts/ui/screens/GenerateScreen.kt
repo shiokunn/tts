@@ -130,6 +130,7 @@ fun GenerateScreen(
         vm.playback.map { it.playing }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
     val settings by vm.settingsState.collectAsStateWithLifecycle()
+    val pack by vm.packState.collectAsStateWithLifecycle()
 
     // Ask once (persisted) at the first generation tap. Denial only hides the
     // progress/completion notifications; generation itself proceeds regardless.
@@ -570,7 +571,13 @@ fun GenerateScreen(
         ) {
             when (infoPage) {
                 InfoPage.ReleaseNotes -> ReleaseNotesScreen(onBack = { infoPage = null })
-                InfoPage.SupportedModels -> SupportedModelsScreen(onBack = { infoPage = null })
+                InfoPage.SupportedModels -> SupportedModelsScreen(
+                    onBack = { infoPage = null },
+                    pack = pack,
+                    onDownload = vm::downloadModel,
+                    onDelete = vm::deletePack,
+                    onCancelDownload = vm::cancelPackDownload,
+                )
                 null -> Unit
             }
         }
