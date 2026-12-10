@@ -25,6 +25,9 @@ enum class EngineMode {
     /** Always use the speech.cpp Irodori engine; report a clear error if the GGUF is absent. */
     SPEECH_CPP,
 
+    /** Always use ZONOS3-Mini (CrispASR); report a clear error if its files are absent. */
+    ZONOS,
+
     /** Always use the stub Irodori engine (useful while designing the UI). */
     STUB,
 

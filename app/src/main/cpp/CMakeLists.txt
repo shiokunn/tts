@@ -56,3 +56,82 @@ if (ANDROID)
         "-Wl,-z,max-page-size=16384"
     )
 endif()
+
+# --- ZONOS3-Mini via CrispASR's zonos3 backend -----------------------------------
+# CrispASR vendors its own ggml fork, whose targets (ggml, ggml-cpu, ...) would
+# collide with speech.cpp's ggml in a single CMake project, so it builds as an
+# ExternalProject sub-build; only the zonos3_tts backend is compiled and linked.
+include(ExternalProject)
+
+set(CRISPASR_ZONOS_ARGS
+    -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+    -DANDROID_ABI=${ANDROID_ABI}
+    -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+    -DANDROID_STL=c++_static
+    -DCMAKE_BUILD_TYPE=Release
+    -DCRISPASR_BUILD_TESTS=OFF
+    -DCRISPASR_BUILD_EXAMPLES=OFF
+    -DCRISPASR_BUILD_SERVER=OFF
+    -DCRISPASR_NO_C2PA_NATIVE=ON
+    -DCRISPASR_OPUS=OFF
+    -DCRISPASR_AMR=OFF
+    -DCRISPASR_CURL=OFF
+    -DCRISPASR_SDL2=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    -DGGML_NATIVE=OFF
+    -DGGML_OPENMP=OFF
+    -DGGML_VULKAN=OFF
+    -DGGML_CUDA=OFF
+    -DGGML_METAL=OFF
+    -DGGML_RPC=OFF
+    -DGGML_BLAS=OFF
+)
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    list(APPEND CRISPASR_ZONOS_ARGS -DGGML_CPU_ARM_ARCH=armv8-a)
+endif()
+
+set(CRISPASR_ZONOS_BIN
+    ${CMAKE_CURRENT_BINARY_DIR}/crispasr-zonos3-prefix/src/crispasr-zonos3-build)
+
+ExternalProject_Add(crispasr-zonos3
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/CrispASR
+    CMAKE_GENERATOR Ninja
+    CMAKE_ARGS ${CRISPASR_ZONOS_ARGS}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target zonos3_tts
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS
+        <BINARY_DIR>/src/libzonos3_tts.a
+        <BINARY_DIR>/ggml/src/libggml.a
+        <BINARY_DIR>/ggml/src/libggml-cpu.a
+        <BINARY_DIR>/ggml/src/libggml-base.a
+)
+
+add_library(irodori_zonos SHARED
+    jni/zonos_jni.cpp
+)
+
+add_dependencies(irodori_zonos crispasr-zonos3)
+
+target_include_directories(irodori_zonos PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/CrispASR/src
+)
+
+target_link_libraries(irodori_zonos PRIVATE
+    ${CRISPASR_ZONOS_BIN}/src/libzonos3_tts.a
+    ${CRISPASR_ZONOS_BIN}/ggml/src/libggml.a
+    ${CRISPASR_ZONOS_BIN}/ggml/src/libggml-cpu.a
+    ${CRISPASR_ZONOS_BIN}/ggml/src/libggml-base.a
+    log
+)
+
+target_compile_features(irodori_zonos PRIVATE cxx_std_17)
+target_compile_options(irodori_zonos PRIVATE
+    -fvisibility=hidden
+)
+
+if (ANDROID)
+    target_link_options(irodori_zonos PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,--exclude-libs,ALL"
+    )
+endif()

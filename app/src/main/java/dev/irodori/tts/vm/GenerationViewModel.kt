@@ -446,7 +446,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadModel(model: ModelPackDefaults.DownloadableModel) =
-        packs.download(model.url, model.sha256, model.sizeBytes)
+        packs.downloadModel(model)
 
     fun deletePack() = packs.delete()
 

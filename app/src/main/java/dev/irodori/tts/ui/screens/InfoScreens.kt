@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.core.PackState
+import java.io.File
 import dev.irodori.tts.engine.SpeechCppNative
 import dev.irodori.tts.engine.EngineStatus
 import dev.irodori.tts.BuildConfig
@@ -54,6 +55,12 @@ private data class ReleaseEntry(
 
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
+    ReleaseEntry(
+        "v0.8.0",
+        listOf(
+            "ZONOS3-Mini（CrispASR）に対応モデルとして追加",
+        ),
+    ),
     ReleaseEntry(
         "v0.7.2",
         listOf(
@@ -242,13 +249,21 @@ private fun ModelDownloadCard(
     onDelete: () -> Unit,
     onCancelDownload: () -> Unit,
 ) {
-    val installed = (pack as? PackState.Ready)?.modelFile?.name == model.fileName
+    val root = (pack as? PackState.Ready)?.root
+    val installed = root != null && File(root, model.fileName).isFile &&
+        (model.companion == null || File(root, model.companion.fileName).isFile)
     val downloading = pack as? PackState.Downloading
 
     GlassCard(Modifier.fillMaxWidth()) {
         SectionTitle(title = family, subtitle = "GGUF (${model.quantization})")
         InfoRow(label = "ファイル", value = model.fileName)
-        InfoRow(label = "サイズ", value = formatBytes(model.sizeBytes))
+        if (model.companion != null) {
+            InfoRow(label = "コーデック", value = model.companion.fileName)
+        }
+        InfoRow(
+            label = "サイズ",
+            value = formatBytes(model.sizeBytes + (model.companion?.sizeBytes ?: 0L)),
+        )
         InfoRow(label = "対応エンジン", value = "speech.cpp（CPU）")
         InfoRow(label = "ライセンス", value = "MIT")
         if (model.note.isNotEmpty()) {
@@ -267,7 +282,9 @@ private fun ModelDownloadCard(
                 )
                 GlassButton(label = "削除", onClick = onDelete)
             }
-            downloading != null && downloading.fileName == model.fileName -> {
+            downloading != null &&
+                (downloading.fileName == model.fileName ||
+                    downloading.fileName == model.companion?.fileName) -> {
                 LinearProgressIndicator(
                     progress = { downloading.progress },
                     modifier = Modifier.fillMaxWidth(),

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.os.SystemClock
+import dev.irodori.tts.engine.ZonosEngine
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -254,6 +255,75 @@ class ModelPackManager(
         }
     }.getOrDefault(false)
 
+    /**
+     * Downloads a listed model (single file, or a backbone+companion pair) into a
+     * staging directory, verifies size/SHA-256 per file, then replaces the install
+     * contents atomically enough for a mid-download cancel to keep the old model.
+     */
+    fun downloadModel(model: ModelPackDefaults.DownloadableModel) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            try {
+                packsDir.mkdirs()
+                val stagingDir = File(packsDir, "staging")
+                stagingDir.deleteRecursively()
+                stagingDir.mkdirs()
+                val files = listOf(model) + listOfNotNull(model.companion)
+                for (file in files) {
+                    val dest = File(stagingDir, file.fileName)
+                    if (dest.isFile && dest.length() == file.sizeBytes &&
+                        sha256Of(dest) == file.sha256) {
+                        continue
+                    }
+                    ensureFreeSpace(file.sizeBytes)
+                    partFile.delete()
+                    partUrlFile.writeText(file.url)
+                    downloadToPartFile(file.url, file.sizeBytes, file.fileName)
+                    if (partFile.length() != file.sizeBytes) {
+                        throw IllegalStateException(
+                            "ファイルサイズが一致しません (expected=${file.sizeBytes}, actual=${partFile.length()})",
+                        )
+                    }
+                    _state.value = PackState.Verifying(0f)
+                    verifySha256(partFile, file.sha256)
+                    if (!partFile.renameTo(dest)) {
+                        partFile.copyTo(dest, overwrite = true)
+                        partFile.delete()
+                    }
+                }
+                contentDir.deleteRecursively()
+                contentDir.mkdirs()
+                stagingDir.listFiles()?.forEach { staged ->
+                    val target = File(contentDir, staged.name)
+                    if (!staged.renameTo(target)) {
+                        staged.copyTo(target, overwrite = true)
+                    }
+                }
+                stagingDir.deleteRecursively()
+                partUrlFile.delete()
+                writeMarker(model.url)
+                refresh()
+            } catch (cancel: CancellationException) {
+                refresh()
+            } catch (t: Throwable) {
+                _state.value = PackState.Failed(t.message ?: "ダウンロードに失敗しました")
+            }
+        }
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     fun cancel() {
         job?.cancel()
         job = null
@@ -481,6 +551,8 @@ object ModelPackDefaults {
         val sha256: String,
         val sizeBytes: Long,
         val note: String = "",
+        /** Optional second file (e.g. ZONOS3-Mini's codec) downloaded with this model. */
+        val companion: DownloadableModel? = null,
     )
 
     private const val HF_V5 = "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/main/"
@@ -505,6 +577,18 @@ object ModelPackDefaults {
             HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf",
             "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6",
             1_213_534_464L, "推奨",
+        ),
+        DownloadableModel(
+            ZonosEngine.BACKBONE_NAME, "ZONOS3-Mini",
+            "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/backbone-ptq.gguf",
+            "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec",
+            663_150_624L, "CrispASR製エンジン（2ファイル構成）",
+            companion = DownloadableModel(
+                ZonosEngine.CODEC_NAME, "ZONOS3-Mini",
+                "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/zac-keep2.gguf",
+                "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+                452_325_440L,
+            ),
         ),
     )
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.7.2"
+        versionCode = 20
+        versionName = "0.8.0"
 
         // speech.cpp and the preserved ONNX dependency both cover 64-bit ABIs. Keep
         // arm64-v8a for devices and x86_64 for emulators; there is no 32-bit build.
@@ -27,6 +27,7 @@ android {
                 // speech.cpp brings its own ggml fork. Only the JNI target is built; the
                 // upstream CLI, tests and checks are not part of the APK.
                 targets += "irodori_speech"
+                targets += "irodori_zonos"
                 arguments += listOf(
                     "-DANDROID_STL=c++_static",
                     "-DGGML_NATIVE=OFF",

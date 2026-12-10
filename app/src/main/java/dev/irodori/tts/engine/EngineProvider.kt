@@ -39,14 +39,19 @@ class EngineProvider(
     private val system = SystemTtsEngine(context)
     private val stub = StubIrodoriEngine(context, system)
     private val speech = SpeechCppIrodoriEngine(context, packs)
+    private val zonos = ZonosEngine(context, packs)
 
     init {
         // Deleting or replacing the GGUF must also release the native model (and its
         // ~1.7 GB of weights) instead of leaving an orphaned handle in RAM.
         scope.launch {
             packs.state.collect { pack ->
-                if (pack !is PackState.Ready || pack.modelFile == null) {
+                val ready = pack as? PackState.Ready
+                if (ready == null || ready.modelFile == null) {
                     speech.close()
+                }
+                if (ready == null || !ZonosEngine.hasModelFiles(ready.root)) {
+                    zonos.close()
                 }
             }
         }
@@ -64,7 +69,9 @@ class EngineProvider(
         EngineMode.SYSTEM -> system
         EngineMode.STUB -> stub
         EngineMode.SPEECH_CPP -> speech
+        EngineMode.ZONOS -> zonos
         EngineMode.AUTO -> when {
+            zonosReady(packs.state.value) -> zonos
             ggufReady(packs.state.value) -> speech
             packs.state.value is PackState.Ready -> stub
             else -> system
@@ -77,13 +84,18 @@ class EngineProvider(
     /** Routes cancellation to the engine that may currently be inside a blocking native call. */
     fun cancelActive() {
         speech.cancel()
+        zonos.cancel()
     }
 
     fun release() {
         speech.close()
+        zonos.close()
         system.close()
         scope.cancel()
     }
+
+    private fun zonosReady(pack: PackState): Boolean =
+        pack is PackState.Ready && ZonosEngine.hasModelFiles(pack.root) && ZonosNative.available
 
     private fun ggufReady(pack: PackState): Boolean =
         pack is PackState.Ready &&
@@ -92,6 +104,20 @@ class EngineProvider(
 
     private fun describe(mode: EngineMode, pack: PackState): EngineStatus {
         val ready = ggufReady(pack)
+        val zonosReadyNow = zonosReady(pack)
+        val zonosAvailable = ZonosNative.available
+        val zonosLabel = when {
+            zonosReadyNow -> "ZONOS3-Mini (CrispASR)"
+            !zonosAvailable -> "ZONOS3-Mini（ネイティブ未読込）"
+            else -> "ZONOS3-Mini（未準備）"
+        }
+        val zonosDetail = if (zonosReadyNow) {
+            "2つのファイルが準備済みです。CrispASR のCPU推論を使用します。"
+        } else if (!zonosAvailable) {
+            "ネイティブライブラリを読み込めません。APKの arm64-v8a ビルドを確認してください。"
+        } else {
+            "対応モデル画面からダウンロードしてください。"
+        }
         val nativeAvailable = SpeechCppNative.available
         val speechLabel = when {
             ready -> "Irodori v5-Small (speech.cpp / CPU)"
@@ -124,7 +150,19 @@ class EngineProvider(
                 packReady = ready,
                 isStub = false,
             )
+            EngineMode.ZONOS -> EngineStatus(
+                label = zonosLabel,
+                detail = zonosDetail,
+                packReady = zonosReadyNow,
+                isStub = false,
+            )
             EngineMode.AUTO -> when {
+                zonosReadyNow -> EngineStatus(
+                    label = zonosLabel,
+                    detail = zonosDetail,
+                    packReady = true,
+                    isStub = false,
+                )
                 ready -> EngineStatus(
                     label = speechLabel,
                     detail = "GGUFが準備済みです。speech.cpp のCPU推論を使用します。",

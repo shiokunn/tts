@@ -70,6 +70,7 @@ import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.ThemeMode
 import dev.irodori.tts.engine.SpeechCppNative
+import dev.irodori.tts.engine.ZonosNative
 import dev.irodori.tts.ui.components.BottomBarScrollEffect
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
@@ -409,8 +410,10 @@ fun SettingsScreen(
                 val modes = listOf(
                     EngineMode.AUTO,
                     EngineMode.SPEECH_CPP,
+                    EngineMode.ZONOS,
                     EngineMode.SYSTEM,
                 )
+                val zonosAvailable = ZonosNative.available
                 SettingsAccordionSection(
                     icon = Icons.Rounded.GraphicEq,
                     title = "推論エンジン",
@@ -419,13 +422,12 @@ fun SettingsScreen(
                     onToggle = { selectSection(SettingsSection.Engine) },
                 ) {
                     GlassDropdown(
-                        value = settings.engineMode.dropdownLabel(speechAvailable),
-                        options = modes.map { it.dropdownLabel(speechAvailable) },
+                        value = settings.engineMode.dropdownLabel(speechAvailable, zonosAvailable),
+                        options = modes.map { it.dropdownLabel(speechAvailable, zonosAvailable) },
                         selectedIndex = modes.indexOf(settings.engineMode),
-                        disabledOptions = if (speechAvailable) {
-                            emptySet()
-                        } else {
-                            setOf(modes.indexOf(EngineMode.SPEECH_CPP))
+                        disabledOptions = buildSet {
+                            if (!speechAvailable) add(modes.indexOf(EngineMode.SPEECH_CPP))
+                            if (!zonosAvailable) add(modes.indexOf(EngineMode.ZONOS))
                         },
                         onSelect = { vm.setEngineMode(modes[it]) },
                         modifier = Modifier.fillMaxWidth(),
@@ -753,6 +755,7 @@ private fun ThemeMode.label(): String = when (this) {
 private fun EngineMode.label(): String = when (this) {
     EngineMode.AUTO -> "自動"
     EngineMode.SPEECH_CPP -> "speech.cpp固定"
+    EngineMode.ZONOS -> "ZONOS3-Mini固定"
     EngineMode.STUB -> "スタブ固定"
     EngineMode.SYSTEM -> "端末TTS固定"
 }
@@ -760,15 +763,16 @@ private fun EngineMode.label(): String = when (this) {
 private fun EngineMode.shortLabel(): String = when (this) {
     EngineMode.AUTO -> "自動"
     EngineMode.SPEECH_CPP -> "speech.cpp"
+    EngineMode.ZONOS -> "ZONOS3-Mini"
     EngineMode.STUB -> "スタブ"
     EngineMode.SYSTEM -> "端末TTS"
 }
 
-private fun EngineMode.dropdownLabel(speechAvailable: Boolean): String =
-    if (this == EngineMode.SPEECH_CPP && !speechAvailable) {
-        "${label()}（利用不可）"
-    } else {
-        label()
+private fun EngineMode.dropdownLabel(speechAvailable: Boolean, zonosAvailable: Boolean): String =
+    when {
+        this == EngineMode.SPEECH_CPP && !speechAvailable -> "${label()}（利用不可）"
+        this == EngineMode.ZONOS && !zonosAvailable -> "${label()}（利用不可）"
+        else -> label()
     }
 
 private fun formatBytes(bytes: Long): String = when {
