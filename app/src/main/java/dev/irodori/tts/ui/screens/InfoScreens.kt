@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.2",
+        listOf(
+            "対応モデル画面の不要な説明を削除",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.1",
         listOf(
             "対応モデルは特徴のみ表示に変更",
@@ -223,22 +229,6 @@ fun SupportedModelsScreen(
                         onDownload = onDownload,
                         onDelete = onDelete,
                         onCancelDownload = onCancelDownload,
-                    )
-                }
-            }
-            item {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    SectionTitle(title = "モデル未取り込み時")
-                    Text(
-                        text = "未取り込み時は端末TTSで生成します。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "出典: Irodori-TTS-v5-Small-GGUF / " +
-                            "Irodori-TTS-v5-Small（MIT）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

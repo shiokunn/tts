@@ -128,6 +128,10 @@ Updated: 2026-12-09
   - Implementation: supported-models cards now show only the model's specialty (DownloadableModel.note renamed to specialty) plus a compact GGUF/size subtitle; file/license/engine detail rows removed. All remaining user-visible wording for the internal fallback engine was replaced with 端末TTS phrasing (result/history pills now derive from the engine label, provider status labels/details, progress stage lines and result notes); the engine enum and internal fallback behavior are unchanged.
   - Verification: `:app:compileDebugKotlin` passed; grep confirms no leftover wording in UI/engine sources. Device check after install.
 
+- [x] Phase 28: v0.8.2 remove the fallback/source card from supported-models screen
+  - Implementation: deleted the モデル未取り込み時 card (including the source line) from SupportedModelsScreen per request; model cards, download/install/delete behavior unchanged.
+  - Verification: `:app:compileDebugKotlin` passed; device verification limited to install + launch per request.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
