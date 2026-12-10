@@ -1,6 +1,9 @@
 package dev.irodori.tts.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import dev.irodori.tts.ui.components.GlassChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import dev.irodori.tts.ui.components.SectionLabel
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.core.PackState
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,6 +25,9 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +51,12 @@ private data class ReleaseEntry(
 
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
+    ReleaseEntry(
+        "v0.6.1",
+        listOf(
+            "対応モデル画面をモデルごとに整理（量子化はダウンロード時に選択）",
+        ),
+    ),
     ReleaseEntry(
         "v0.6.0",
         listOf(
@@ -161,82 +172,17 @@ fun SupportedModelsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    SectionTitle(
-                        title = "speech.cpp（CPU）",
-                        subtitle = "Android ARM64 のCPUで推論します（GPUは使いません）",
-                    )
-                    Text(
-                        text = "speech.cpp が対応し、スマートフォンで動かせるモデルだけを掲載しています。" +
-                            "気に入ったモデルはここから直接ダウンロードして取り込めます。" +
-                            "ダウンロードせず手元のファイルから選ぶ場合は、設定 › モデル（GGUF）をご利用ください。" +
-                            "公開されているファイルはサイズとSHA-256で検証されます。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
             groups.forEach { (family, models) ->
-                item(key = "family-$family") {
-                    SectionLabel(family)
-                }
-                items(models, key = { it.fileName }) { model ->
-                    val installed = (pack as? PackState.Ready)?.modelFile?.name == model.fileName
-                    val downloading = pack as? PackState.Downloading
-
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        SectionTitle(
-                            title = model.fileName,
-                            subtitle = "GGUF (${model.quantization})",
-                        )
-                        InfoRow(label = "サイズ", value = formatBytes(model.sizeBytes))
-                        InfoRow(label = "対応エンジン", value = "speech.cpp（CPU）")
-                        InfoRow(label = "ライセンス", value = "MIT")
-                        if (model.note.isNotEmpty()) {
-                            InfoRow(label = "特徴", value = model.note)
-                        }
-                        when {
-                            installed -> Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "取り込み済み",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                GlassButton(label = "削除", onClick = onDelete)
-                            }
-                            downloading != null && downloading.fileName == model.fileName -> {
-                                LinearProgressIndicator(
-                                    progress = { downloading.progress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Text(
-                                    text = "${formatBytes(downloading.downloaded)} / " +
-                                        (if (downloading.total > 0) formatBytes(downloading.total) else "不明") +
-                                        " ・ ${formatSpeed(downloading.bytesPerSecond)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                GlassButton(
-                                    label = "キャンセル",
-                                    onClick = onCancelDownload,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            else -> GlassButton(
-                                label = "ダウンロード",
-                                icon = Icons.Rounded.Download,
-                                accent = true,
-                                enabled = !busy,
-                                onClick = { onDownload(model) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
+                item(key = "model-$family") {
+                    ModelDownloadCard(
+                        family = family,
+                        models = models,
+                        pack = pack,
+                        busy = busy,
+                        onDownload = onDownload,
+                        onDelete = onDelete,
+                        onCancelDownload = onCancelDownload,
+                    )
                 }
             }
             item {
@@ -256,6 +202,87 @@ fun SupportedModelsScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelDownloadCard(
+    family: String,
+    models: List<ModelPackDefaults.DownloadableModel>,
+    pack: PackState,
+    busy: Boolean,
+    onDownload: (ModelPackDefaults.DownloadableModel) -> Unit,
+    onDelete: () -> Unit,
+    onCancelDownload: () -> Unit,
+) {
+    val installedFile = (pack as? PackState.Ready)?.modelFile?.name
+    val installedHere = models.firstOrNull { it.fileName == installedFile }
+    var selected by remember(family, installedFile) {
+        mutableStateOf<ModelPackDefaults.DownloadableModel>(installedHere ?: models.first())
+    }
+    val downloading = pack as? PackState.Downloading
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        SectionTitle(title = family, subtitle = "GGUF")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            models.forEach { model ->
+                GlassChip(
+                    label = "${model.quantization} (${formatBytes(model.sizeBytes)})",
+                    selected = model.fileName == selected.fileName,
+                    onClick = { selected = model },
+                )
+            }
+        }
+        InfoRow(label = "サイズ", value = formatBytes(selected.sizeBytes))
+        InfoRow(label = "対応エンジン", value = "speech.cpp（CPU）")
+        InfoRow(label = "ライセンス", value = "MIT")
+        if (selected.note.isNotEmpty()) {
+            InfoRow(label = "特徴", value = selected.note)
+        }
+        when {
+            installedHere != null && installedHere.fileName == selected.fileName -> Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "取り込み済み",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.weight(1f),
+                )
+                GlassButton(label = "削除", onClick = onDelete)
+            }
+            downloading != null && downloading.fileName == selected.fileName -> {
+                LinearProgressIndicator(
+                    progress = { downloading.progress },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${formatBytes(downloading.downloaded)} / " +
+                        (if (downloading.total > 0) formatBytes(downloading.total) else "不明") +
+                        " ・ ${formatSpeed(downloading.bytesPerSecond)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                GlassButton(
+                    label = "キャンセル",
+                    onClick = onCancelDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            else -> GlassButton(
+                label = if (installedHere != null) "入れ替えダウンロード" else "ダウンロード",
+                icon = Icons.Rounded.Download,
+                accent = true,
+                enabled = !busy,
+                onClick = { onDownload(selected) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
