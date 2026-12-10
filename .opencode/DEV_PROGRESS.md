@@ -136,6 +136,10 @@ Updated: 2026-12-09
   - Implementation: the fixed generate bar no longer jumps when the keyboard opens/closes (bottom padding now animates via animateDpAsState instead of switching instantly at IME start, staying in sync with the IME inset animation), and opening the keyboard no longer force-shows a scroll-hidden bar (visibility remains scroll-driven; generation still forces it visible). Includes Phase 28 (fallback/source card removal; its CI was superseded by this push).
   - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
 
+- [x] Phase 30: v0.8.4 pin the generate bar to the bottom
+  - Implementation: the fixed generate action bar is now always visible at the bottom (scroll-driven hide/show and its BottomBarScrollEffect removed; the IME padding animation from Phase 29 is retained so it rides the keyboard smoothly). Bottom navigation keep its existing scroll behavior. Supersedes the visibility half of Phase 29.
+  - Verification: `:app:compileDebugKotlin` passed; device check with IME open and after scrolling.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

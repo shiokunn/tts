@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.4",
+        listOf(
+            "生成バーは常に下部に固定表示",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.3",
         listOf(
             "文字入力時の下部バーの動きを滑らかに改善",

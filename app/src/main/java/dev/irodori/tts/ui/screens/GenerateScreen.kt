@@ -153,7 +153,6 @@ fun GenerateScreen(
     }
     val inlineTags = remember(ui.text.text) { TagParser.parse(ui.text.text) }
     var actionBarHeightPx by remember { mutableIntStateOf(0) }
-    var actionBarVisible by remember { mutableStateOf(true) }
     val actionBarHeight = with(LocalDensity.current) { actionBarHeightPx.toDp() }
     // Animate the IME padding switch so the bar glides with the keyboard instead
     // of jumping when the IME opens/closes. Visibility stays scroll-driven while
@@ -164,7 +163,8 @@ fun GenerateScreen(
         animationSpec = tween(220),
         label = "actionBarBottomPadding",
     )
-    val showActionBar = actionBarVisible || ui.isGenerating
+    // The generate bar is pinned to the bottom (always visible, rides the IME
+    // inset smoothly) instead of hiding/showing with scroll.
 
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
     var showTagHelp by rememberSaveable { mutableStateOf(false) }
@@ -201,12 +201,6 @@ fun GenerateScreen(
     BottomBarScrollEffect(
         listState = listState,
         onVisibilityChange = onBottomUiVisibilityChange,
-    )
-    BottomBarScrollEffect(
-        listState = listState,
-        onVisibilityChange = { actionBarVisible = it },
-        // Keep the generate bar reachable once the user reaches the end of the form.
-        revealAtEnd = true,
     )
 
     androidx.compose.material3.Scaffold(
@@ -557,23 +551,17 @@ fun GenerateScreen(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = showActionBar,
-                enter = slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(180)),
-                exit = slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(120)),
+            GenerateActionBar(
+                settings = settings,
+                ui = ui,
+                onOpenSettings = onOpenSettings,
+                onGenerate = requestGenerate,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = actionBarBottomPadding),
-            ) {
-                GenerateActionBar(
-                    settings = settings,
-                    ui = ui,
-                    onOpenSettings = onOpenSettings,
-                    onGenerate = requestGenerate,
-                    modifier = Modifier.onSizeChanged { actionBarHeightPx = it.height },
-                )
-            }
+                    .padding(bottom = actionBarBottomPadding)
+                    .onSizeChanged { actionBarHeightPx = it.height },
+            )
         }
     }
 
