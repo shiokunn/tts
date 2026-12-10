@@ -139,8 +139,8 @@ class EngineProvider(
                 isStub = true,
             )
             EngineMode.STUB -> EngineStatus(
-                label = "Irodori v5 スタブ",
-                detail = "モデルパックの状態に関係なくスタブを使用します。",
+                label = "端末TTS（簡易読み上げ）",
+                detail = "モデルパックの状態に関係なく端末TTSを使用します。",
                 packReady = pack is PackState.Ready,
                 isStub = true,
             )
@@ -170,13 +170,13 @@ class EngineProvider(
                     isStub = false,
                 )
                 pack is PackState.Ready && !nativeAvailable -> EngineStatus(
-                    label = "Irodori v5 スタブ",
-                    detail = "ネイティブを読み込めないためスタブを使用します。",
+                    label = "端末TTS（簡易読み上げ）",
+                    detail = "ネイティブを読み込めないため端末TTSを使用します。",
                     packReady = true,
                     isStub = true,
                 )
                 pack is PackState.Ready -> EngineStatus(
-                    label = "Irodori v5 スタブ",
+                    label = "端末TTS（簡易読み上げ）",
                     detail = "GGUFがありません。設定からインポートしてください。",
                     packReady = true,
                     isStub = true,

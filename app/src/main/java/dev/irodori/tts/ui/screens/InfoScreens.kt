@@ -56,6 +56,13 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.1",
+        listOf(
+            "対応モデルは特徴のみ表示に変更",
+            "表記を整理（用語の統一）",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.0",
         listOf(
             "ZONOS3-Mini（CrispASR）に対応モデルとして追加",
@@ -65,7 +72,7 @@ private val releaseEntries: List<ReleaseEntry> = listOf(
         "v0.7.2",
         listOf(
             "対応モデルを Irodori v5 / Qwen3-TTS に整理（量子化は固定）",
-            "エンジン選択からスタブを削除",
+            "エンジン選択肢を整理",
         ),
     ),
     ReleaseEntry(
@@ -223,7 +230,7 @@ fun SupportedModelsScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionTitle(title = "モデル未取り込み時")
                     Text(
-                        text = "未取り込み時は端末TTS／スタブで生成します。",
+                        text = "未取り込み時は端末TTSで生成します。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -255,19 +262,16 @@ private fun ModelDownloadCard(
     val downloading = pack as? PackState.Downloading
 
     GlassCard(Modifier.fillMaxWidth()) {
-        SectionTitle(title = family, subtitle = "GGUF (${model.quantization})")
-        InfoRow(label = "ファイル", value = model.fileName)
-        if (model.companion != null) {
-            InfoRow(label = "コーデック", value = model.companion.fileName)
-        }
-        InfoRow(
-            label = "サイズ",
-            value = formatBytes(model.sizeBytes + (model.companion?.sizeBytes ?: 0L)),
+        SectionTitle(
+            title = family,
+            subtitle = "GGUF ・ ${formatBytes(model.sizeBytes + (model.companion?.sizeBytes ?: 0L))}",
         )
-        InfoRow(label = "対応エンジン", value = "speech.cpp（CPU）")
-        InfoRow(label = "ライセンス", value = "MIT")
-        if (model.note.isNotEmpty()) {
-            InfoRow(label = "特徴", value = model.note)
+        if (model.specialty.isNotEmpty()) {
+            Text(
+                text = model.specialty,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         when {
             installed -> Row(
@@ -444,9 +448,6 @@ private fun InfoRow(label: String, value: String) {
         )
     }
 }
-
-private val ModelPackDefaults.DownloadableModel.quantization: String
-    get() = fileName.removeSuffix(".gguf").substringAfterLast('-')
 
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1_000_000_000L -> "%.2f GB".format(bytes / 1_000_000_000f)

@@ -550,7 +550,7 @@ object ModelPackDefaults {
         val url: String,
         val sha256: String,
         val sizeBytes: Long,
-        val note: String = "",
+        val specialty: String = "",
         /** Optional second file (e.g. ZONOS3-Mini's codec) downloaded with this model. */
         val companion: DownloadableModel? = null,
     )
@@ -570,19 +570,19 @@ object ModelPackDefaults {
             "Irodori-TTS-1.3B-v5-Q8_0.gguf", "Irodori-TTS v5-Small",
             HF_V5 + "Irodori-TTS-1.3B-v5-Q8_0.gguf",
             "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7",
-            1_658_369_632L, "推奨",
+            1_658_369_632L, "日本語の感情表現が得意です。タグで話し方を指定できます。",
         ),
         DownloadableModel(
             "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", "Qwen3-TTS 0.6B CustomVoice",
             HF_QWEN06 + "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf",
             "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6",
-            1_213_534_464L, "推奨",
+            1_213_534_464L, "10言語に対応し、9種の声を使えます。",
         ),
         DownloadableModel(
             ZonosEngine.BACKBONE_NAME, "ZONOS3-Mini",
             "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/backbone-ptq.gguf",
             "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec",
-            663_150_624L, "CrispASR製エンジン（2ファイル構成）",
+            663_150_624L, "多言語合成が高速です。声の特徴を再現できます。",
             companion = DownloadableModel(
                 ZonosEngine.CODEC_NAME, "ZONOS3-Mini",
                 "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/zac-keep2.gguf",

@@ -406,7 +406,13 @@ private fun HistoryCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    GlassPill(text = if (entry.isStub) "スタブ" else "Irodori")
+                    GlassPill(
+                        text = if (entry.isStub) {
+                            "端末TTS"
+                        } else {
+                            entry.engineLabel.substringBefore(" (")
+                        },
+                    )
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = "${formatDate(entry.createdAt)} ・ ${formatClock(entry.durationMs)}",

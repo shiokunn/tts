@@ -495,7 +495,10 @@ fun GenerateScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 GlassPill(
-                                    text = if (result.isStub) "スタブ" else "Irodori",
+                                    text = when {
+                                        result.isStub -> "端末TTS"
+                                        else -> result.engineLabel.substringBefore(" (")
+                                    },
                                     accent = !result.isStub,
                                 )
                             }

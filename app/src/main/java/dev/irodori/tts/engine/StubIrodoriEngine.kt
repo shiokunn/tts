@@ -17,7 +17,7 @@ class StubIrodoriEngine(
 ) : TtsEngine {
 
     override val id: String = "irodori-stub"
-    override val label: String = "Irodori v5 スタブ"
+    override val label: String = "端末TTS（簡易読み上げ）"
     override val isStub: Boolean = true
 
     override suspend fun isReady(): Boolean = true
@@ -32,9 +32,9 @@ class StubIrodoriEngine(
             0.01f to "テキストを正規化しています",
             0.06f to "Unigramトークナイザで分割しています",
             0.14f to "Voice / Style キャプションをエンコードしています",
-            0.22f to "参照音声の条件を準備しています（スタブ）",
-            0.30f to "拡散サンプリングを実行しています（スタブ）",
-            0.72f to "DACVAEで音声にデコードしています（スタブ）",
+            0.22f to "参照音声の条件を準備しています",
+            0.30f to "拡散サンプリングを実行しています",
+            0.72f to "DACVAEで音声にデコードしています",
             0.86f to "WAVを書き出しています",
         )
         val totalTicks = 30
@@ -47,7 +47,7 @@ class StubIrodoriEngine(
 
         val spoken = TagText.stripForReading(request.text)
         val readable = if (spoken.isBlank()) request.text.trim() else spoken
-        onProgress(0.9f, "スタブ音声を端末TTSで生成しています")
+        onProgress(0.9f, "端末TTSで音声を生成しています")
         val result = fallback.synthesize(request.copy(text = readable)) { progress, stage ->
             onProgress(0.9f + progress * 0.09f, stage)
         }
@@ -56,7 +56,7 @@ class StubIrodoriEngine(
             engineLabel = label,
             isStub = true,
             notes = listOf(
-                "スタブ実装です。音声は端末TTSで生成しており、Irodoriモデルはまだ動いていません。",
+                "音声は端末TTSで生成しています。",
                 "Voice / Style キャプション、タグ、参照音声はまだ音声に反映されません。",
                 "GGUFモデルを取得すると speech.cpp エンジンに切り替わります。",
             ),

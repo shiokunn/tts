@@ -756,7 +756,7 @@ private fun EngineMode.label(): String = when (this) {
     EngineMode.AUTO -> "自動"
     EngineMode.SPEECH_CPP -> "speech.cpp固定"
     EngineMode.ZONOS -> "ZONOS3-Mini固定"
-    EngineMode.STUB -> "スタブ固定"
+    EngineMode.STUB -> "端末TTS固定"
     EngineMode.SYSTEM -> "端末TTS固定"
 }
 
@@ -764,7 +764,7 @@ private fun EngineMode.shortLabel(): String = when (this) {
     EngineMode.AUTO -> "自動"
     EngineMode.SPEECH_CPP -> "speech.cpp"
     EngineMode.ZONOS -> "ZONOS3-Mini"
-    EngineMode.STUB -> "スタブ"
+    EngineMode.STUB -> "端末TTS"
     EngineMode.SYSTEM -> "端末TTS"
 }
 
