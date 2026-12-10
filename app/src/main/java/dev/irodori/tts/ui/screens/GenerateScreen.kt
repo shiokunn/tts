@@ -249,8 +249,8 @@ fun GenerateScreen(
                     end = 16.dp,
                     // Reserve the measured action-bar height instead of a fixed guess.
                     // This keeps the last item reachable for large fonts and small screens.
-                    bottom = actionBarBottomPadding + actionBarHeight + 20.dp +
-                        if (imeVisible) 60.dp else 0.dp,
+                    bottom = actionBarBottomPadding + 20.dp +
+                        if (imeVisible) 60.dp else actionBarHeight,
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -607,15 +607,19 @@ fun GenerateScreen(
                         }
                     }
                 }
-                GenerateActionBar(
-                    settings = settings,
-                    ui = ui,
-                    onOpenSettings = onOpenSettings,
-                    onGenerate = requestGenerate,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { actionBarHeightPx = it.height },
-                )
+                // Hidden while typing: the tag strip above the keyboard takes this
+                // space, and the bar returns when the keyboard closes.
+                if (!imeVisible) {
+                    GenerateActionBar(
+                        settings = settings,
+                        ui = ui,
+                        onOpenSettings = onOpenSettings,
+                        onGenerate = requestGenerate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { actionBarHeightPx = it.height },
+                    )
+                }
             }
         }
     }

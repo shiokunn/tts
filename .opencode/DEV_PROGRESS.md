@@ -148,6 +148,10 @@ Updated: 2026-12-09
   - Implementation: while the IME is visible, a horizontal tag strip (all global/inline/scoped tags with the same handlers and selected states as the in-form chips) appears directly above the fixed generate bar, so tags stay tappable without scrolling the form under the bar/keyboard. List bottom padding reserves strip height while the IME is open. Keyboard-closed layout is unchanged.
   - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
 
+- [x] Phase 33: v0.8.7 hide generate bar while the keyboard is open
+  - Implementation: the fixed generate bar is no longer composed while the IME is visible (the tag strip above the keyboard remains); list bottom padding reserves strip height instead of bar height during IME. Supersedes the always-visible part of Phase 30; IME padding animation from Phase 29 retained.
+  - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

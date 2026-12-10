@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.7",
+        listOf(
+            "キーボード表示中は生成バーを非表示に変更",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.6",
         listOf(
             "キーボード表示中にタグを押しやすく改善",
