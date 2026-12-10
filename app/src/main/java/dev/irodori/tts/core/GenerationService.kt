@@ -8,8 +8,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +29,8 @@ import kotlinx.coroutines.launch
 class GenerationService : Service() {
 
     companion object {
+        private const val TAG = "GenerationService"
+
         const val ACTION_CANCEL = "dev.irodori.tts.intent.action.CANCEL_GENERATION"
 
         private const val CHANNEL_ID = "generation"
@@ -51,12 +53,11 @@ class GenerationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Promote to foreground synchronously: startForegroundService() allows only a
         // few seconds before the system declares ForegroundServiceDidNotStartInTime.
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildOngoingNotification(controller.state.value),
-            foregroundType(),
-        )
+        // Call the framework method directly: AndroidX ServiceCompat masks out type
+        // bits it does not know (on API 34 builds that strips the API 35
+        // mediaProcessing bit to none, which targetSdk 34+ then rejects with
+        // InvalidForegroundServiceTypeException and crashes the process).
+        promoteToForeground(buildOngoingNotification(controller.state.value))
 
         if (intent?.action == ACTION_CANCEL) {
             controller.cancel()
@@ -118,6 +119,24 @@ class GenerationService : Service() {
 
     private fun isAppInForeground(): Boolean =
         (application as IrodoriApp).isInForeground
+
+    private fun promoteToForeground(notification: android.app.Notification) {
+        val types = listOf(
+            foregroundType(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        ).distinct()
+        for (type in types) {
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+                return
+            } catch (t: Throwable) {
+                // Never let promotion crash the app: generation continues in the
+                // controller without background protection if both types fail.
+                Log.e(TAG, "startForeground failed (type=$type); retrying/stopping", t)
+            }
+        }
+        stopSelf()
+    }
 
     private fun foregroundType(): Int =
         if (Build.VERSION.SDK_INT >= 35) {

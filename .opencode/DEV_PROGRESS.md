@@ -80,6 +80,10 @@ Updated: 2026-12-09
   - Implementation: tapping the lower screen while the bottom tabs are hidden now only reveals the tabs. The guide snackbar was removed because it overlapped the fixed generate button and forced a second tap.
   - Verification: `:app:compileDebugKotlin` passed. On-device tap feel is not verified.
 
+- [x] Phase 17: v0.4.3 hotfix for generation crash (InvalidForegroundServiceTypeException)
+  - Root cause (device logcat, Android 16 / API 36): `ServiceCompat.startForeground` on API 34+ masks the foreground-service type with `0x40000FFF`, stripping the API 35 `mediaProcessing` bit (8192) to `none`; with targetSdk 36 the system then throws `InvalidForegroundServiceTypeException` inside `GenerationService.onStartCommand`, crashing the process on every generation tap. Fixed by calling framework `Service.startForeground(id, notification, type)` directly (minSdk 29) with a dataSync retry and a catch-all that stops the service instead of crashing; generation continues in the controller regardless.
+  - Verification: crash reproduced from device logcat (repeated FATAL EXCEPTION at GenerationService.kt:54). Fix compiled; device re-test after install pending.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
