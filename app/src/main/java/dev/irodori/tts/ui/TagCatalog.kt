@@ -19,6 +19,16 @@ object TagCatalog {
         QuickTag("温かい", "[warm, reassuring]"),
         QuickTag("驚き", "[surprised]"),
         QuickTag("怒り", "[stern, commanding]"),
+        QuickTag("息継ぎ", "[soft inhalation]", inlineOnly = true),
+        QuickTag("ため息", "[soft breathy sigh]", inlineOnly = true),
+        QuickTag("涙声", "[tearful, trembling]"),
+        QuickTag("キスの音", "[wet kissing sound]", inlineOnly = true),
+        QuickTag("口の音", "[wet mouth sound]", inlineOnly = true),
+        QuickTag("呻き", "[breathy moan]", inlineOnly = true),
+        QuickTag("小さな呻き", "[soft breathy moan]", inlineOnly = true),
+        QuickTag("高い呻き", "[high-pitched breathy moan]", inlineOnly = true),
+        QuickTag("からかい", "[teasing, breathy]"),
+        QuickTag("懇願", "[breathy, pleading]"),
     )
 
     val scopedTags = listOf(
@@ -28,6 +38,7 @@ object TagCatalog {
         QuickTag("ゆっくり", "<slow>", "</slow>"),
         QuickTag("速く", "<fast>", "</fast>"),
         QuickTag("力強く", "<forceful>", "</forceful>"),
+        QuickTag("対比", "<stress>", "</stress>"),
     )
 
     val freeTagSuggestions = listOf(
@@ -38,6 +49,10 @@ object TagCatalog {
         "relaxed, conversational",
         "long pause",
         "audible inhalation",
+        "soft inhalation",
+        "tearful, trembling",
+        "breathy moan",
+        "wet kissing sound",
     )
 
     val voiceExamples = listOf(
