@@ -283,7 +283,7 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("履歴をすべて削除しますか？") },
-            text = { Text("保存済みの音声ファイルも削除されます。${entries.size}件が対象です。") },
+            text = { Text("保存済みの音声ファイルも削除されます。\n${entries.size}件が対象です。") },
             confirmButton = {
                 TextButton(
                     onClick = {

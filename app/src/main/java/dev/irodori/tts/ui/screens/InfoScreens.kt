@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.5",
+        listOf(
+            "文章の改行とタップ領域を調整",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.4",
         listOf(
             "生成バーは常に下部に固定表示",
@@ -352,7 +358,7 @@ fun AboutScreen(
                         InfoRow(label = "状態", value = "取り込み済み")
                     } else {
                         Text(
-                            text = "モデルは取り込まれていません。設定 › モデル（GGUF）からインポートできます。",
+                            text = "モデルは取り込まれていません。\n設定 › モデル（GGUF）からインポートできます。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -375,7 +381,7 @@ fun AboutScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionTitle(title = "コーデック")
                     Text(
-                        text = "Semantic-DACVAE-Japanese-32dim（48 kHz）。対応モデルに内蔵されています。",
+                        text = "Semantic-DACVAE-Japanese-32dim（48 kHz）。\n対応モデルに内蔵されています。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -447,6 +453,9 @@ private fun InfoRow(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }

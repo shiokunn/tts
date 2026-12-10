@@ -223,7 +223,7 @@ fun SettingsScreen(
                         TextButton(onClick = vm::dismissPackError) { Text("エラーを閉じる") }
                     }
                     Text(
-                        text = "端末に保存されます。ライセンス: ${ModelPackDefaults.LICENSE}。複製は同意のある音声のみに。",
+                        text = "端末に保存されます。\nライセンス: ${ModelPackDefaults.LICENSE}。\n複製は同意のある音声のみに。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -300,7 +300,7 @@ fun SettingsScreen(
                                 .clickable(role = Role.Button, onClickLabel = "詳細設定を開閉") {
                                     detailsExpanded = !detailsExpanded
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -482,7 +482,7 @@ fun SettingsScreen(
                             .clickable(role = Role.Button, onClickLabel = "アプリについてを開く") {
                                 showAbout = true
                             }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -569,7 +569,7 @@ private fun SettingsAccordionSection(
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "折りたたむ" else "展開する") {
                     onToggle()
                 }
-                .padding(vertical = 4.dp),
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -683,11 +683,11 @@ private fun PackStateView(pack: PackState) {
 /** Plain-language mapping so verification internals stay out of the settings UI. */
 private fun friendlyPackError(message: String): String = when {
     message.contains("SHA-256") ->
-        "ファイルの整合性確認に失敗しました。別のファイルをお試しください。"
+        "ファイルの整合性確認に失敗しました。\n別のファイルをお試しください。"
     message.contains("GGUFファイルではありません") ->
         "GGUFファイルではありませんでした。"
     message.contains("Unable to resolve host") || message.contains("Failed to connect") ->
-        "ネットワークに接続できませんでした。接続を確認してください。"
+        "ネットワークに接続できませんでした。\n接続を確認してください。"
     else -> message
 }
 

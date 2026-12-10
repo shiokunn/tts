@@ -570,7 +570,7 @@ object ModelPackDefaults {
             "Irodori-TTS-1.3B-v5-Q8_0.gguf", "Irodori-TTS v5-Small",
             HF_V5 + "Irodori-TTS-1.3B-v5-Q8_0.gguf",
             "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7",
-            1_658_369_632L, "日本語の感情表現が得意です。タグで話し方を指定できます。",
+            1_658_369_632L, "日本語の感情表現が得意です。\nタグで話し方を指定できます。",
         ),
         DownloadableModel(
             "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", "Qwen3-TTS 0.6B CustomVoice",

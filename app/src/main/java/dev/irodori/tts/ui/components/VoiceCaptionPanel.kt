@@ -62,7 +62,7 @@ fun VoiceCaptionPanel(
         }
         if (referenceName != null) {
             Text(
-                text = "参照音声「$referenceName」が設定されています。参照音声と Voice Caption は同時に指定できません。",
+                text = "参照音声「$referenceName」が設定されています。\n参照音声と Voice Caption は同時に指定できません。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

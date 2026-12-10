@@ -140,6 +140,10 @@ Updated: 2026-12-09
   - Implementation: the fixed generate action bar is now always visible at the bottom (scroll-driven hide/show and its BottomBarScrollEffect removed; the IME padding animation from Phase 29 is retained so it rides the keyboard smoothly). Bottom navigation keep its existing scroll behavior. Supersedes the visibility half of Phase 29.
   - Verification: `:app:compileDebugKotlin` passed; device check with IME open and after scrolling.
 
+- [x] Phase 31: v0.8.5 text line-breaks and touch-target polish (while device was locked)
+  - Implementation: multi-sentence UI texts now break per sentence (settings hints/errors, about codec/model lines, voice/reference panel guidance, engine status details, history delete dialog, tag dialog note, model specialty line); accordion/details/about header rows padded to ~48dp touch height; segmented voice tabs raised to 48dp; chips get a 40dp minimum height; About InfoRow values wrap to at most 2 lines, right-aligned with ellipsis instead of squeezing the label. No functional changes.
+  - Verification: `:app:compileDebugKotlin` passed. Device was locked (user asleep), so visual verification is deferred to the next unlock; install only.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

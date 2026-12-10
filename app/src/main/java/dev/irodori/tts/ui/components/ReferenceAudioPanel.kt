@@ -68,7 +68,7 @@ fun ReferenceAudioPanel(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "任意・最大120秒。声質を参照音声から決めます。",
+            text = "任意・最大120秒。\n声質を参照音声から決めます。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -161,7 +161,7 @@ fun ReferenceAudioPanel(
         }
 
         Text(
-            text = "speech.cpp では参照音声を話者条件（voice）として使います。未指定ならVoiceキャプションで声を指定できます。",
+            text = "speech.cpp では参照音声を話者条件（voice）として使います。\n未指定ならVoiceキャプションで声を指定できます。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

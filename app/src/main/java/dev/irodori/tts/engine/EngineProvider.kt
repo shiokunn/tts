@@ -112,7 +112,7 @@ class EngineProvider(
             else -> "ZONOS3-Mini（未準備）"
         }
         val zonosDetail = if (zonosReadyNow) {
-            "2つのファイルが準備済みです。CrispASR のCPU推論を使用します。"
+            "2つのファイルが準備済みです。\nCrispASR のCPU推論を使用します。"
         } else if (!zonosAvailable) {
             "ネイティブライブラリを読み込めません。APKの arm64-v8a ビルドを確認してください。"
         } else {
@@ -165,7 +165,7 @@ class EngineProvider(
                 )
                 ready -> EngineStatus(
                     label = speechLabel,
-                    detail = "GGUFが準備済みです。speech.cpp のCPU推論を使用します。",
+                    detail = "GGUFが準備済みです。\nspeech.cpp のCPU推論を使用します。",
                     packReady = true,
                     isStub = false,
                 )

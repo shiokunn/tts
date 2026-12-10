@@ -608,7 +608,7 @@ fun GenerateScreen(
                         }
                     }
                     Text(
-                        text = "角括弧 [ ] は自動で付きます。現在のカーソル位置に挿入します。",
+                        text = "角括弧 [ ] は自動で付きます。\n現在のカーソル位置に挿入します。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -751,7 +751,7 @@ private fun VoiceSegment(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .height(44.dp)
+            .height(48.dp)
             .clip(shape)
             .background(
                 if (selected) {
