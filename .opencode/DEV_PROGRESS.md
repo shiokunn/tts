@@ -96,6 +96,10 @@ Updated: 2026-12-09
   - Implementation: removed the engine info card from the generate screen top (empty whitespace area now leads into the TEXT card); replaced the single settings icon with two independent 44dp glass icon buttons (release notes / supported models); added full-screen `ReleaseNotesScreen` (v0.3.0-v0.5.0 changelog, offline data) and `SupportedModelsScreen` (KNOWN_GGUFS rendered from ModelPackDefaults, import guidance, fallback note); restyled the three voice-setting tabs as segmented pills under a 音声設定 label (pager swipe preserved); softened glass highlights/shadows in Glass.kt and made GlassIconButton size caller-selectable. Existing behaviors kept: action-bar scroll hide, bottom nav, tags, TEXT input, themes.
   - Verification: `:app:compileDebugKotlin` passed. On-device layout check after install.
 
+- [x] Phase 21: v0.5.1 info-screen wording cleanup
+  - Implementation: removed the explicit NSFW mention from the in-app release notes (v0.4.4 entry); supported-models list now only presents verified, actually-published Irodori-TTS v5 GGUF quantizations that speech.cpp supports, and Hugging Face account handles were removed from in-app attribution lines (Settings about section + supported-models source line). The planned v5-Small-MF mention was dropped from the Settings about text (not an existing model). Tag chips added in v0.4.4 are unchanged.
+  - Verification: `:app:compileDebugKotlin` passed; device screens checked after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

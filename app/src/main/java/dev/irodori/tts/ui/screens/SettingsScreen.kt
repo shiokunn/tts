@@ -113,7 +113,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v0.5.0",
+                        text = "v0.5.1",
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -373,11 +373,11 @@ fun SettingsScreen(
                         },
                     )
                     Text(
-                        text = "Irodori TTS for Android 0.5.0（Liquid Glass UI / speech.cpp CPU）",
+                        text = "Irodori TTS for Android 0.5.1（Liquid Glass UI / speech.cpp CPU）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        text = "モデル: Aratako/Irodori-TTS-v5-Small（MIT）/ v5-Small-MF 対応予定",
+                        text = "モデル: Irodori-TTS-v5-Small（MIT）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -387,12 +387,12 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "GGUF: sakasegawa/Irodori-TTS-v5-Small-GGUF（MIT）/ Q8_0",
+                        text = "GGUF: Irodori-TTS-v5-Small-GGUF（MIT）/ Q8_0",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "コーデック: Aratako/Semantic-DACVAE-Japanese-32dim（48 kHz, 25 fps latent）",
+                        text = "コーデック: Semantic-DACVAE-Japanese-32dim（48 kHz, 25 fps latent）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

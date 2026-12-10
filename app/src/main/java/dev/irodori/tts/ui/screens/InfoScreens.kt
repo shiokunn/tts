@@ -42,6 +42,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.5.1",
+        listOf(
+            "リリース情報・設定画面の表記を調整",
+        ),
+    ),
+    ReleaseEntry(
         "v0.5.0",
         listOf(
             "生成画面を刷新：上部のエンジンカードを廃止し、余白中心のレイアウトに変更",
@@ -52,7 +58,7 @@ private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
         "v0.4.4",
         listOf(
-            "タグカタログを上流の例に合わせて拡張（全25件、NSFWタグを含む）",
+            "タグカタログを上流の例に合わせて拡張（全25件）",
         ),
     ),
     ReleaseEntry(
@@ -171,8 +177,8 @@ fun SupportedModelsScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "出典: sakasegawa/Irodori-TTS-v5-Small-GGUF（MIT）/" +
-                            "Aratako/Irodori-TTS-v5-Small（MIT）",
+                        text = "出典: Irodori-TTS-v5-Small-GGUF / " +
+                            "Irodori-TTS-v5-Small（MIT）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
