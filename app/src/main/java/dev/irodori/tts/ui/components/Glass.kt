@@ -68,7 +68,7 @@ fun Modifier.pressScale(
 fun glassFill(strong: Boolean = false): Brush {
     val dark = LocalIsDarkTheme.current
     val surface = MaterialTheme.colorScheme.surface
-    val top = Color.White.copy(alpha = if (dark) (if (strong) 0.18f else 0.12f) else 0.65f)
+    val top = Color.White.copy(alpha = if (dark) (if (strong) 0.16f else 0.10f) else 0.58f)
     val body = surface.copy(
         alpha = if (dark) {
             if (strong) 0.72f else 0.5f
@@ -108,11 +108,11 @@ fun GlassCard(
     Column(
         modifier = modifier
             .shadow(
-                elevation = if (dark) 16.dp else 8.dp,
+                elevation = if (dark) 12.dp else 6.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = Color.Black.copy(alpha = 0.22f),
-                spotColor = Color.Black.copy(alpha = 0.35f),
+                ambientColor = Color.Black.copy(alpha = 0.16f),
+                spotColor = Color.Black.copy(alpha = 0.28f),
             )
             .clip(shape)
             .background(glassFill(strong), shape)
@@ -238,6 +238,7 @@ fun GlassIconButton(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     tint: Color? = null,
+    size: androidx.compose.ui.unit.Dp = 48.dp,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val scheme = MaterialTheme.colorScheme
@@ -245,7 +246,7 @@ fun GlassIconButton(
     val contentColor = tint ?: if (active) scheme.primary else scheme.onSurface
     Box(
         modifier = modifier
-            .size(48.dp)
+            .size(size)
             .pressScale(interaction)
             .clip(shape)
             .background(

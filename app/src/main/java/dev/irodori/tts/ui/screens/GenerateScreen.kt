@@ -12,6 +12,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.ripple
+import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -38,17 +45,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -84,6 +87,8 @@ import dev.irodori.tts.core.TagParser
 import dev.irodori.tts.ui.TagCatalog
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
+import dev.irodori.tts.ui.components.glassBorder
+import dev.irodori.tts.ui.components.glassFill
 import dev.irodori.tts.ui.components.GlassChip
 import dev.irodori.tts.ui.components.GlassIconButton
 import dev.irodori.tts.ui.components.GlassPill
@@ -156,6 +161,7 @@ fun GenerateScreen(
     var showGlobalTagDialog by rememberSaveable { mutableStateOf(false) }
     var globalTagDraft by rememberSaveable { mutableStateOf("") }
     var activeTag by remember { mutableStateOf<String?>(null) }
+    var infoPage by remember { mutableStateOf<InfoPage?>(null) }
     LaunchedEffect(activeTag) {
         if (activeTag != null) {
             delay(420)
@@ -200,9 +206,17 @@ fun GenerateScreen(
                 title = {},
                 actions = {
                     GlassIconButton(
-                        icon = Icons.Rounded.Tune,
-                        contentDescription = "設定を開く",
-                        onClick = onOpenSettings,
+                        icon = Icons.Rounded.Newspaper,
+                        contentDescription = "リリース情報",
+                        onClick = { infoPage = InfoPage.ReleaseNotes },
+                        size = 44.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    GlassIconButton(
+                        icon = Icons.Rounded.Layers,
+                        contentDescription = "対応モデル",
+                        onClick = { infoPage = InfoPage.SupportedModels },
+                        size = 44.dp,
                         modifier = Modifier.padding(end = 12.dp),
                     )
                 },
@@ -223,7 +237,7 @@ fun GenerateScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
-                    top = 2.dp,
+                    top = 20.dp,
                     end = 16.dp,
                     // Reserve the measured action-bar height instead of a fixed guess.
                     // This keeps the last item reachable for large fonts and small screens.
@@ -231,16 +245,6 @@ fun GenerateScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                item {
-                    EngineGlassCard(
-                        engineLabel = ui.engine.label,
-                        engineDetail = ui.engine.detail,
-                        isStub = ui.engine.isStub,
-                        packReady = ui.engine.packReady,
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
-
                 item {
                     GlassCard {
                         SectionLabel("TEXT")
@@ -389,32 +393,26 @@ fun GenerateScreen(
                 item {
                     GlassCard(padding = PaddingValues(0.dp)) {
                         val tabs = remember { listOf("声質", "話し方", "参照音声") }
-                        PrimaryTabRow(
-                            selectedTabIndex = pagerState.currentPage,
-                            modifier = Modifier.fillMaxWidth(),
-                            containerColor = Color.Transparent,
-                            contentColor = MaterialTheme.colorScheme.primary,
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            tabs.forEachIndexed { index, title ->
-                                Tab(
-                                    selected = pagerState.currentPage == index,
-                                    onClick = {
-                                        pagerScope.launch {
-                                            pagerState.animateScrollToPage(index)
-                                        }
-                                    },
-                                    text = {
-                                        Text(
-                                            text = title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (pagerState.currentPage == index) {
-                                                FontWeight.SemiBold
-                                            } else {
-                                                FontWeight.Normal
-                                            },
-                                        )
-                                    },
-                                )
+                            SectionLabel("音声設定")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                tabs.forEachIndexed { index, title ->
+                                    VoiceSegment(
+                                        label = title,
+                                        selected = pagerState.currentPage == index,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            pagerScope.launch {
+                                                pagerState.animateScrollToPage(index)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                         HorizontalPager(
@@ -560,6 +558,20 @@ fun GenerateScreen(
                     onGenerate = requestGenerate,
                     modifier = Modifier.onSizeChanged { actionBarHeightPx = it.height },
                 )
+            }
+        }
+    }
+
+    if (infoPage != null) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            when (infoPage) {
+                InfoPage.ReleaseNotes -> ReleaseNotesScreen(onBack = { infoPage = null })
+                InfoPage.SupportedModels -> SupportedModelsScreen(onBack = { infoPage = null })
+                null -> Unit
             }
         }
     }
@@ -719,67 +731,57 @@ private fun GenerateActionBar(
 }
 
 @Composable
-private fun EngineGlassCard(
-    engineLabel: String,
-    engineDetail: String,
-    isStub: Boolean,
-    packReady: Boolean,
-    onOpenSettings: () -> Unit,
+private fun VoiceSegment(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
-    GlassCard {
-        Row(verticalAlignment = Alignment.Top) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f),
-                            ),
-                        ),
-                        CircleShape,
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(50)
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(
+                if (selected) {
+                    Brush.linearGradient(
+                        listOf(scheme.primary, scheme.tertiary.copy(alpha = 0.85f)),
                     )
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                // Engine and model names must remain readable; never ellipsize them.
-                Text(
-                    text = engineLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    text = if (packReady) "GGUFモデル準備済み" else "GGUFモデル未準備",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+                } else {
+                    glassFill()
+                },
+                shape,
+            )
+            .border(
+                1.dp,
+                if (selected) {
+                    Brush.linearGradient(
+                        listOf(
+                            scheme.primary.copy(alpha = 0.6f),
+                            scheme.tertiary.copy(alpha = 0.4f),
+                        ),
+                    )
+                } else {
+                    glassBorder()
+                },
+                shape,
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(color = if (selected) scheme.onPrimary else scheme.primary),
+                role = Role.Tab,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = engineDetail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(2.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GlassPill(text = if (isStub) "スタブ" else "Irodori", accent = !isStub)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onOpenSettings) { Text("設定") }
-        }
     }
 }
 

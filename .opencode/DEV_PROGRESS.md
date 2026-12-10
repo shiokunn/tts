@@ -92,6 +92,10 @@ Updated: 2026-12-09
   - Implementation: compared `TagCatalog` against Aratako/Irodori-TTS `docs/tag_examples.md` and added the missing, frequently used tags (total tappable tags now 25): quick tags 息継ぎ `[soft inhalation]`, ため息 `[soft breathy sigh]`, 涙声 `[tearful, trembling]`, plus NSFW-weighted [wet kissing sound], [wet mouth sound], [breathy moan], [soft breathy moan], [high-pitched breathy moan] (inline-only sounds) and からかい `[teasing, breathy]`, 懇願 `[breathy, pleading]` (delivery); scoped tag 対比 `<stress>` (the generic parser already supported it). Free-tag suggestions gained four matching entries.
   - Verification: `:app:compileDebugKotlin` passed; device verification limited to install + launch per request (no generation test).
 
+- [x] Phase 20: v0.5.0 generate-screen whitespace + info pages + Soft Liquid Glass polish
+  - Implementation: removed the engine info card from the generate screen top (empty whitespace area now leads into the TEXT card); replaced the single settings icon with two independent 44dp glass icon buttons (release notes / supported models); added full-screen `ReleaseNotesScreen` (v0.3.0-v0.5.0 changelog, offline data) and `SupportedModelsScreen` (KNOWN_GGUFS rendered from ModelPackDefaults, import guidance, fallback note); restyled the three voice-setting tabs as segmented pills under a 音声設定 label (pager swipe preserved); softened glass highlights/shadows in Glass.kt and made GlassIconButton size caller-selectable. Existing behaviors kept: action-bar scroll hide, bottom nav, tags, TEXT input, themes.
+  - Verification: `:app:compileDebugKotlin` passed. On-device layout check after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
