@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v0.8.6",
+        listOf(
+            "キーボード表示中にタグを押しやすく改善",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.5",
         listOf(
             "文章の改行とタップ領域を調整",

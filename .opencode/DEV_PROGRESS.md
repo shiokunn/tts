@@ -144,6 +144,10 @@ Updated: 2026-12-09
   - Implementation: multi-sentence UI texts now break per sentence (settings hints/errors, about codec/model lines, voice/reference panel guidance, engine status details, history delete dialog, tag dialog note, model specialty line); accordion/details/about header rows padded to ~48dp touch height; segmented voice tabs raised to 48dp; chips get a 40dp minimum height; About InfoRow values wrap to at most 2 lines, right-aligned with ellipsis instead of squeezing the label. No functional changes.
   - Verification: `:app:compileDebugKotlin` passed. Device was locked (user asleep), so visual verification is deferred to the next unlock; install only.
 
+- [x] Phase 32: v0.8.6 tag strip above the keyboard while typing
+  - Implementation: while the IME is visible, a horizontal tag strip (all global/inline/scoped tags with the same handlers and selected states as the in-form chips) appears directly above the fixed generate bar, so tags stay tappable without scrolling the form under the bar/keyboard. List bottom padding reserves strip height while the IME is open. Keyboard-closed layout is unchanged.
+  - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

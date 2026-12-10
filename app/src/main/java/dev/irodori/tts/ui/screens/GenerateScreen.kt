@@ -14,6 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ripple
@@ -247,7 +249,8 @@ fun GenerateScreen(
                     end = 16.dp,
                     // Reserve the measured action-bar height instead of a fixed guess.
                     // This keeps the last item reachable for large fonts and small screens.
-                    bottom = actionBarBottomPadding + actionBarHeight + 20.dp,
+                    bottom = actionBarBottomPadding + actionBarHeight + 20.dp +
+                        if (imeVisible) 60.dp else 0.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -551,17 +554,69 @@ fun GenerateScreen(
                     }
                 }
             }
-            GenerateActionBar(
-                settings = settings,
-                ui = ui,
-                onOpenSettings = onOpenSettings,
-                onGenerate = requestGenerate,
-                modifier = Modifier
+            Column(
+                Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = actionBarBottomPadding)
-                    .onSizeChanged { actionBarHeightPx = it.height },
-            )
+                    .padding(bottom = actionBarBottomPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // While typing, all tags sit in a strip right above the keyboard so
+                // they stay tappable without scrolling the form under the fixed bar.
+                if (imeVisible) {
+                    GlassCard(
+                        Modifier.fillMaxWidth(),
+                        strong = true,
+                        padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TagCatalog.quickTags.filterNot { it.inlineOnly }.forEach { tag ->
+                                val snippet = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.snippet
+                                GlassChip(
+                                    label = tag.label,
+                                    selected = snippet in ui.globalTags,
+                                    onClick = {
+                                        activeTag = tag.label
+                                        vm.toggleGlobalTag(snippet)
+                                    },
+                                )
+                            }
+                            TagCatalog.quickTags.filter { it.inlineOnly }.forEach { tag ->
+                                GlassChip(
+                                    label = tag.label,
+                                    selected = activeTag == tag.label,
+                                    onClick = {
+                                        activeTag = tag.label
+                                        vm.insertTagSnippet(tag.snippet)
+                                    },
+                                )
+                            }
+                            TagCatalog.scopedTags.forEach { tag ->
+                                GlassChip(
+                                    label = tag.label,
+                                    selected = activeTag == tag.label,
+                                    onClick = {
+                                        activeTag = tag.label
+                                        vm.insertScopedTag(tag.snippet, tag.closing ?: "")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                GenerateActionBar(
+                    settings = settings,
+                    ui = ui,
+                    onOpenSettings = onOpenSettings,
+                    onGenerate = requestGenerate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { actionBarHeightPx = it.height },
+                )
+            }
         }
     }
 
