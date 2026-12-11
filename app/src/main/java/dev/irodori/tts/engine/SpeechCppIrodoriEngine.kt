@@ -58,48 +58,31 @@ class SpeechCppIrodoriEngine(
         val referenceWav = request.referenceAudio?.let { prepareReference(it) }
         val output = File(generatedDir, "irodori_${System.currentTimeMillis()}.wav")
         val writer = MonoWavWriter(output, sampleRate)
+        // speech.cpp rejects a single request whose predicted speech exceeds 60 s,
+        // so long prompts are synthesized in sentence-sized segments (all with the
+        // same seed) and concatenated into one WAV.
+        val segments = TextSegmenter.split(request.text)
         try {
             onProgress(0.12f, "speech.cpp で音声を生成しています")
-            val callback = object : SpeechCppNative.Callback {
-                override fun onAudio(samples: FloatArray) {
-                    writer.write(samples)
-                }
-
-                override fun onProgress(done: Double) {
-                    val value = (0.12f + done.coerceIn(0.0, 1.0).toFloat() * 0.82f).coerceIn(0f, 0.99f)
-                    onProgress(value, "音声を生成しています")
-                }
-            }
-
-            val status = SpeechCppNative.nativeSynthesize(
-                handle = modelHandle,
-                text = request.text,
-                voiceCaption = request.voiceCaption,
-                instructions = request.styleCaption,
-                referenceWav = referenceWav?.absolutePath,
-                steps = request.params.steps.coerceAtLeast(1),
-                cfgText = request.params.cfgText,
-                cfgVoice = request.params.cfgVoice,
-                cfgStyle = request.params.cfgStyle,
-                cfgTag = request.params.cfgTag,
-                durationScale = request.params.durationScale.coerceAtLeast(0.01f),
-                seed = request.params.seed.coerceAtLeast(0).toLong(),
-                callback = callback,
-            )
-            if (status == 1) {
+            segments.forEachIndexed { index, segment ->
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("speech.cpp の生成をキャンセルしました")
                 }
-                throw IllegalStateException(
-                    SpeechCppNative.errorMessage("speech.cpp の生成がキャンセルされました"),
+                synthesizeSegment(
+                    modelHandle = modelHandle,
+                    segment = segment,
+                    request = request,
+                    referenceWav = referenceWav?.absolutePath,
+                    writer = writer,
+                    sampleRate = sampleRate,
+                    baseIndex = index.toFloat(),
+                    span = 1f,
+                    totalSegments = segments.size,
+                    onProgress = onProgress,
                 )
-            }
-            if (status != 0) {
-                throw IllegalStateException(
-                    SpeechCppNative.errorMessage(
-                        "speech.cpp の生成に失敗しました (${SpeechCppNative.statusName(status)})",
-                    ),
-                )
+                if (index < segments.lastIndex) {
+                    writer.write(FloatArray(sampleRate * 80 / 1000))
+                }
             }
             val frames = writer.finish()
             check(frames > 0) { "speech.cpp が音声を返しませんでした" }
@@ -112,6 +95,7 @@ class SpeechCppIrodoriEngine(
                 isStub = false,
                 notes = buildList {
                     add("speech.cpp / CPU (${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"})")
+                    if (segments.size > 1) add("長い文章のため${segments.size}つに分割して生成")
                     runCatching { SpeechCppNative.nativeVersion() }.getOrNull()
                         ?.takeIf { it.isNotBlank() }
                         ?.let { add("speech.cpp $it") }
@@ -142,6 +126,101 @@ class SpeechCppIrodoriEngine(
             runCatching { SpeechCppNative.nativeUnloadModel(current) }
         }
         cacheDir.deleteRecursively()
+    }
+
+    /**
+     * Synthesizes one segment (same seed for every segment of a request) into
+     * [writer]. Audio is buffered per segment so a segment rejected as
+     * out_of_range can be halved and retried without duplicating audio.
+     */
+    private suspend fun synthesizeSegment(
+        modelHandle: Long,
+        segment: String,
+        request: SynthesisRequest,
+        referenceWav: String?,
+        writer: MonoWavWriter,
+        sampleRate: Int,
+        baseIndex: Float,
+        span: Float,
+        totalSegments: Int,
+        onProgress: (Float, String) -> Unit,
+    ) {
+        val chunks = mutableListOf<FloatArray>()
+        val callback = object : SpeechCppNative.Callback {
+            override fun onAudio(samples: FloatArray) {
+                chunks += samples
+            }
+
+            override fun onProgress(done: Double) {
+                val fraction = (baseIndex + done.coerceIn(0.0, 1.0).toFloat() * span) /
+                    totalSegments.coerceAtLeast(1)
+                val value = (0.12f + fraction * 0.82f).coerceIn(0f, 0.99f)
+                onProgress(value, "音声を生成しています")
+            }
+        }
+        val status = SpeechCppNative.nativeSynthesize(
+            handle = modelHandle,
+            text = segment,
+            voiceCaption = request.voiceCaption,
+            instructions = request.styleCaption,
+            referenceWav = referenceWav,
+            steps = request.params.steps.coerceAtLeast(1),
+            cfgText = request.params.cfgText,
+            cfgVoice = request.params.cfgVoice,
+            cfgStyle = request.params.cfgStyle,
+            cfgTag = request.params.cfgTag,
+            durationScale = request.params.durationScale.coerceAtLeast(0.01f),
+            seed = request.params.seed.coerceAtLeast(0).toLong(),
+            callback = callback,
+        )
+        if (status == 1) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("speech.cpp の生成をキャンセルしました")
+            }
+            throw IllegalStateException(
+                SpeechCppNative.errorMessage("speech.cpp の生成がキャンセルされました"),
+            )
+        }
+        if (status != 0) {
+            // out_of_range (-3): predicted duration over the 60 s request limit.
+            // Halve the segment and retry each half with the same seed.
+            if (status == -3 && segment.length > 48) {
+                val halves = TextSegmenter.split(
+                    segment,
+                    maxChars = (segment.length / 2).coerceAtLeast(24),
+                )
+                if (halves.size > 1) {
+                    val halfSpan = span / halves.size
+                    halves.forEachIndexed { halfIndex, half ->
+                        if (!currentCoroutineContext().isActive) {
+                            throw CancellationException("speech.cpp の生成をキャンセルしました")
+                        }
+                        synthesizeSegment(
+                            modelHandle = modelHandle,
+                            segment = half,
+                            request = request,
+                            referenceWav = referenceWav,
+                            writer = writer,
+                            sampleRate = sampleRate,
+                            baseIndex = baseIndex + halfIndex * halfSpan,
+                            span = halfSpan,
+                            totalSegments = totalSegments,
+                            onProgress = onProgress,
+                        )
+                        if (halfIndex < halves.lastIndex) {
+                            writer.write(FloatArray(sampleRate * 80 / 1000))
+                        }
+                    }
+                    return
+                }
+            }
+            throw IllegalStateException(
+                SpeechCppNative.errorMessage(
+                    "speech.cpp の生成に失敗しました (${SpeechCppNative.statusName(status)})",
+                ),
+            )
+        }
+        chunks.forEach { writer.write(it) }
     }
 
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {

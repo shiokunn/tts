@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -294,7 +295,8 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
                     if (env->ExceptionCheck()) env->ExceptionClear();
                 }
             }
-            llama_batch batch = llama_batch_get_one(&token, 1);
+            llama_token next_token = token;
+            llama_batch batch = llama_batch_get_one(&next_token, 1);
             const int ret = llama_decode(g_ctx, batch);
             llama_batch_free(batch);
             if (ret != 0) {

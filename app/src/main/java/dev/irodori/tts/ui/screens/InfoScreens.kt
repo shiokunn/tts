@@ -59,6 +59,7 @@ private val releaseEntries: List<ReleaseEntry> = listOf(
         "v1.0.2",
         listOf(
             "テーマから文章を作る機能を追加（端末内LLM）",
+            "長い文章を自動で分割して生成できるようになりました",
         ),
     ),
     ReleaseEntry(
