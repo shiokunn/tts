@@ -56,6 +56,13 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v1.0.0",
+        listOf(
+            "初回正式リリース",
+            "端末内音声合成（Irodori-TTS / Qwen3-TTS / ZONOS3-Mini）",
+        ),
+    ),
+    ReleaseEntry(
         "v0.8.7",
         listOf(
             "キーボード表示中は生成バーを非表示に変更",

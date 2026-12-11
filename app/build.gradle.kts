@@ -13,8 +13,8 @@ android {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.8.7"
+        versionCode = 28
+        versionName = "1.0.0"
 
         // speech.cpp and the preserved ONNX dependency both cover 64-bit ABIs. Keep
         // arm64-v8a for devices and x86_64 for emulators; there is no 32-bit build.
@@ -125,7 +125,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // Present so the ONNX Runtime engine can be dropped in later without touching Gradle.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

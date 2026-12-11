@@ -152,6 +152,10 @@ Updated: 2026-12-09
   - Implementation: the fixed generate bar is no longer composed while the IME is visible (the tag strip above the keyboard remains); list bottom padding reserves strip height instead of bar height during IME. Supersedes the always-visible part of Phase 30; IME padding animation from Phase 29 retained.
   - Verification: `:app:compileDebugKotlin` passed; device check with IME open after install.
 
+- [x] Phase 34: v1.0.0 first stable release + F-Droid submission preparation
+  - Implementation: versionName 1.0.0 (versionCode 28); removed the unused ONNX Runtime dependency (no code references; ~36MB/ABI smaller APKs, cleaner F-Droid audit). Added fastlane upstream metadata (en-US short/full descriptions, 28.txt changelog, icon, screenshots) and a prepared fdroiddata metadata file at `fdroid/dev.irodori.tts.yml` (subdir app, gradle yes, recursive submodule init, tag-based autoupdate). GitHub Release is produced by the existing tag workflow.
+  - Verification: `:app:compileDebugKotlin` passed. Official F-Droid inclusion still requires a GitLab merge request to fdroid/fdroiddata (their CI/review builds the app and signs it); local verification limited to the GitHub release build.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.

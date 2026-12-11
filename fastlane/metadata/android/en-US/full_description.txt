@@ -1,0 +1,10 @@
+Irodori TTS is an offline text-to-speech app for Android. It synthesizes speech entirely on-device with GGUF models — no network connection or account is required for generation.
+
+Supported models (CPU, via speech.cpp / CrispASR):
+- Irodori-TTS v5-Small — Japanese-focused, tag-driven delivery and voice-reference conditioning
+- Qwen3-TTS 0.6B CustomVoice — 10 languages, 9 built-in voices
+- ZONOS3-Mini — fast multilingual synthesis
+
+Models can be downloaded from the in-app model list or imported as GGUF files. Downloads and imports are verified (size + SHA-256) before use. Generated audio is saved as WAV, can be played back and saved to Music, and is kept in history.
+
+Features include inline emotion/style tags, voice captions, reference-audio voice conditioning (engine permitting), background generation with progress notifications, and Material You / dark / AMOLED themes. Voice cloning must only use audio you have consent to clone.

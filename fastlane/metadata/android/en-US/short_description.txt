@@ -1,0 +1,1 @@
+On-device Japanese TTS: Irodori-TTS, Qwen3-TTS and ZONOS3-Mini

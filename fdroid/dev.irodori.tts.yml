@@ -1,0 +1,24 @@
+Categories:
+  - Multimedia
+License: MIT
+AuthorName: shiokunn
+SourceCode: https://github.com/shiokunn/tts
+IssueTracker: https://github.com/shiokunn/tts/issues
+Changelog: https://github.com/shiokunn/tts/releases
+RepoType: git
+Repo: https://github.com/shiokunn/tts.git
+AutoName: Irodori TTS
+
+Builds:
+  - versionName: '1.0.0'
+    versionCode: 28
+    commit: 0000000000000000000000000000000000000000
+    subdir: app
+    gradle:
+      - yes
+    init: git submodule update --init --recursive
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 1.0.0
+CurrentVersionCode: 28

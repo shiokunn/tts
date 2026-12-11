@@ -1,0 +1,2 @@
+v1.0.0 first stable release.
+On-device TTS with Irodori-TTS v5, Qwen3-TTS and ZONOS3-Mini (CrispASR). Direct model downloads, background generation with notifications, tag catalog, settings redesign.
