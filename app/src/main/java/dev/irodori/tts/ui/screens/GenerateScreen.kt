@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ripple
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -176,6 +177,8 @@ fun GenerateScreen(
     var activeTag by remember { mutableStateOf<String?>(null) }
     var infoPage by remember { mutableStateOf<InfoPage?>(null) }
     BackHandler(enabled = infoPage != null) { infoPage = null }
+    var showThemeWrite by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showThemeWrite) { showThemeWrite = false }
     LaunchedEffect(activeTag) {
         if (activeTag != null) {
             delay(420)
@@ -254,6 +257,14 @@ fun GenerateScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                item {
+                    GlassButton(
+                        label = "テーマから文章を作る",
+                        icon = Icons.Rounded.EditNote,
+                        onClick = { showThemeWrite = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 item {
                     GlassCard {
                         SectionLabel("TEXT")
@@ -641,6 +652,32 @@ fun GenerateScreen(
                 )
                 null -> Unit
             }
+        }
+    }
+
+    if (showThemeWrite) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ThemeWriteScreen(
+                onBack = { showThemeWrite = false },
+                onApplyDraft = { text, tagLabel ->
+                    vm.onTextChange(
+                        androidx.compose.ui.text.input.TextFieldValue(
+                            text = text,
+                            selection = androidx.compose.ui.text.TextRange(text.length),
+                        ),
+                    )
+                    if (tagLabel != null) {
+                        TagCatalog.quickTags.firstOrNull { it.label == tagLabel }?.let { tag ->
+                            vm.addGlobalTag(tag.snippet)
+                        }
+                    }
+                    showThemeWrite = false
+                },
+            )
         }
     }
 

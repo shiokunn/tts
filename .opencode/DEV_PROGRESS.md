@@ -156,6 +156,11 @@ Updated: 2026-12-09
   - Implementation: versionName 1.0.0 (versionCode 28); removed the unused ONNX Runtime dependency (no code references; ~36MB/ABI smaller APKs, cleaner F-Droid audit). Added fastlane upstream metadata (en-US short/full descriptions, 28.txt changelog, icon, screenshots) and a prepared fdroiddata metadata file at `fdroid/dev.irodori.tts.yml` (subdir app, gradle yes, recursive submodule init, tag-based autoupdate). GitHub Release is produced by the existing tag workflow.
   - Verification: `:app:compileDebugKotlin` passed. Official F-Droid inclusion still requires a GitLab merge request to fdroid/fdroiddata (their CI/review builds the app and signs it); local verification limited to the GitHub release build.
 
+- [x] Phase 35: v1.0.1 theme-to-text screen (UI only)
+  - Implementation: new `ThemeWriteScreen` overlay opened from a "テーマから文章を作る" button above the TEXT card: theme input, tone/length chip selectors, keywords and free-instruction fields, auto-tag toggles (global + inline scoped), mock generation with progress/cancel that fills a sample draft (host-validated JMingo Gemma-4-E2B outputs), estimated-tag chip with removal, regenerate, and "この文を使う" applying the draft text + chosen global tag into the generate screen (text field + global tags) and closing the overlay. On-device LLM (llama.cpp via a separate library, JMingo Japanese E2B Q8_0 chosen after host validation) is a later phase; UI is labeled as a prototype.
+  - Host validation (pre-phase): JMingo/gemma-4-E2B-it-Japanese-GGUF Q8_0 (2.58GB) drafted clean Japanese at ~8 tok/s on device CPU, chose the correct global tag label, and inserted English scoped tags without altering the text; official unsloth Q4_K_M also clean at ~6.3 tok/s. Both GGUFs moved to /sdcard/Download. RAM judged from device: 12GB total.
+  - Verification: `:app:compileDebugKotlin` passed; device screencap check of the new screen after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
