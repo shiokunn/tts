@@ -299,7 +299,8 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
             llama_token next_token = token;
             llama_batch batch = llama_batch_get_one(&next_token, 1);
             const int ret = llama_decode(g_ctx, batch);
-            llama_batch_free(batch);
+            // NOTE: do not llama_batch_free() a get_one batch: it references the
+            // caller's stack token array, so freeing it aborts (MTE tag check).
             if (ret != 0) {
                 g_last_status = kInternal;
                 g_last_error = "生成中に推論エラーが発生しました";
