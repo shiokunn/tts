@@ -121,6 +121,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GenerateScreen(
     onOpenSettings: () -> Unit,
+    onThemeWriteOpenChange: (Boolean) -> Unit = {},
     onBottomUiVisibilityChange: (Boolean) -> Unit = {},
     bottomContentPadding: Dp = 0.dp,
     imeVisible: Boolean = false,
@@ -179,6 +180,7 @@ fun GenerateScreen(
     BackHandler(enabled = infoPage != null) { infoPage = null }
     var showThemeWrite by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showThemeWrite) { showThemeWrite = false }
+    LaunchedEffect(showThemeWrite) { onThemeWriteOpenChange(showThemeWrite) }
     LaunchedEffect(activeTag) {
         if (activeTag != null) {
             delay(420)

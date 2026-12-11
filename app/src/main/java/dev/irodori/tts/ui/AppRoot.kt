@@ -89,6 +89,7 @@ fun AppRoot() {
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var bottomUiVisible by remember { mutableStateOf(true) }
     var aboutOpen by remember { mutableStateOf(false) }
+    var themeWriteOpen by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val navigationBarBottom = with(density) {
@@ -115,7 +116,7 @@ fun AppRoot() {
 
     // Top-level destinations: Back returns to the Generate tab instead of exiting.
     // Child screens register their own handlers for overlays, which take precedence.
-    BackHandler(enabled = tab != 0 && !showNowPlaying && !aboutOpen) {
+    BackHandler(enabled = tab != 0 && !showNowPlaying && !aboutOpen && !themeWriteOpen) {
         tab = 0
     }
 
@@ -179,7 +180,7 @@ fun AppRoot() {
             },
             bottomBar = {
                 AnimatedVisibility(
-                    visible = !showNowPlaying && !imeVisible && !aboutOpen,
+                    visible = !showNowPlaying && !imeVisible && !aboutOpen && !themeWriteOpen,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(140)),
                 ) {
@@ -254,6 +255,7 @@ fun AppRoot() {
                     when (targetTab) {
                         0 -> GenerateScreen(
                             onOpenSettings = { tab = 2 },
+                            onThemeWriteOpenChange = { themeWriteOpen = it },
                             onBottomUiVisibilityChange = { bottomUiVisible = it },
                             bottomContentPadding = bottomInset,
                             imeVisible = imeVisible,
