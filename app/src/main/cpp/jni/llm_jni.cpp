@@ -247,6 +247,7 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
         // Prompt decode (single batch, logits only for the last token).
         {
             llama_batch batch = llama_batch_init(static_cast<uint32_t>(tokens.size()), 0, 1);
+            batch.n_tokens = static_cast<int32_t>(tokens.size());
             for (size_t i = 0; i < tokens.size(); ++i) {
                 batch.token[i] = tokens[i];
                 batch.pos[i] = static_cast<llama_pos>(i);
