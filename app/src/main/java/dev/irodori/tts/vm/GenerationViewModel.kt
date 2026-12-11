@@ -8,6 +8,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.irodori.tts.IrodoriApp
+import dev.irodori.tts.core.LlmModelState
 import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.AudioRecorder
 import dev.irodori.tts.core.FileTools
@@ -89,6 +90,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     val playback: StateFlow<PlaybackState> = player.state
     val settingsState: StateFlow<AppSettings> = settings.state
     val packState: StateFlow<PackState> = packs.state
+    val llmModelState: StateFlow<LlmModelState> = container.llmModels.state
 
     private var recordJob: Job? = null
     private var recordStartedAt = 0L
@@ -449,6 +451,23 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         packs.downloadModel(model)
 
     fun deletePack() = packs.delete()
+
+    fun downloadLlmModel() = container.llmModels.download()
+
+    fun importLlmModel(uri: Uri) = container.llmModels.import(uri)
+
+    fun deleteLlmModel() {
+        container.themeText.unload()
+        container.llmModels.delete()
+    }
+
+    fun cancelLlmModelDownload() = container.llmModels.cancel()
+
+    suspend fun generateThemeDraft(
+        request: dev.irodori.tts.engine.ThemeTextEngine.Request,
+        onToken: (String) -> Unit,
+    ): dev.irodori.tts.engine.ThemeTextEngine.Result =
+        container.themeText.generate(request, onToken)
 
     fun cancelPackDownload() = packs.cancel()
 

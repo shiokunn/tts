@@ -663,6 +663,12 @@ fun GenerateScreen(
         ) {
             ThemeWriteScreen(
                 onBack = { showThemeWrite = false },
+                llmModelState = vm.llmModelState,
+                onDownloadLlmModel = vm::downloadLlmModel,
+                onImportLlmModel = vm::importLlmModel,
+                onDeleteLlmModel = vm::deleteLlmModel,
+                onCancelLlmModelTransfer = vm::cancelLlmModelDownload,
+                generateDraft = vm::generateThemeDraft,
                 onApplyDraft = { text, tagLabel ->
                     vm.onTextChange(
                         androidx.compose.ui.text.input.TextFieldValue(

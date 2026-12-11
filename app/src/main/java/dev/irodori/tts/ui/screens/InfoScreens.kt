@@ -56,6 +56,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v1.0.2",
+        listOf(
+            "テーマから文章を作る機能を追加（端末内LLM）",
+        ),
+    ),
+    ReleaseEntry(
         "v1.0.1",
         listOf(
             "テーマから文章を作る画面を追加（UIのみ）",

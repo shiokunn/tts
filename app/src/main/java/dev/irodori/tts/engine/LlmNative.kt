@@ -1,0 +1,46 @@
+package dev.irodori.tts.engine
+
+/** Streaming sink for [LlmNative.nativeGenerate]; called once per generated token. */
+interface LlmTokenCallback {
+    fun onToken(text: String)
+}
+
+/**
+ * JNI binding for libirodori_llm.so (llama.cpp). All functions block; call from a
+ * background dispatcher. Generation is serialized natively (single context).
+ */
+object LlmNative {
+
+    val available: Boolean = try {
+        System.loadLibrary("irodori_llm")
+        true
+    } catch (t: Throwable) {
+        false
+    }
+
+    /** Loads the model at [path]. Returns "" on success, otherwise an error message. */
+    external fun nativeLoad(path: String): String
+
+    external fun nativeUnload()
+
+    external fun nativeIsLoaded(): Boolean
+
+    /**
+     * Runs one chat completion (system + user) with thinking disabled.
+     * Returns the full generated text; check [nativeLastStatus] afterwards
+     * (0 = ok, 1 = cancelled, <0 = error with [nativeLastError]).
+     */
+    external fun nativeGenerate(
+        system: String,
+        user: String,
+        maxTokens: Int,
+        temperature: Float,
+        callback: LlmTokenCallback?,
+    ): String
+
+    external fun nativeCancel()
+
+    external fun nativeLastStatus(): Int
+
+    external fun nativeLastError(): String
+}

@@ -1,5 +1,8 @@
 package dev.irodori.tts.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,16 +21,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.irodori.tts.core.LlmModelState
+import dev.irodori.tts.engine.ThemeTextEngine
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
 import dev.irodori.tts.ui.components.GlassChip
@@ -43,29 +50,30 @@ import dev.irodori.tts.ui.components.GlassSwitch
 import dev.irodori.tts.ui.components.GlassTextArea
 import dev.irodori.tts.ui.components.GlassTextField
 import dev.irodori.tts.ui.components.SectionLabel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 private val themeTones = listOf("ナレーション", "朗読", "会話", "説明", "物語")
 private val themeLengths = listOf("短文（約200字）", "中（約400字）", "長文（約800字）")
 
-// UI-prototype sample drafts (actual on-device generation is wired in a later phase).
-private const val MOCK_DRAFT_PLAIN =
-    "しとしとと雨が降り続く午後でした。小さな少女は急いでいたので、傘を忘れてしまったことに気づきませんでした。駅前の広場を歩いていると、突然空が暗くなり、雨が強くなってきたのです。傘がないことに気づいた少女は、少し不安になりました。\n\n" +
-        "その時、優しい声がかけられました。振り返ると、そこに立っていたのは見知らぬ素敵な方でした。その方はすぐに優しく微笑み、自分の大きな傘を差し出してくれました。二人で並んで歩き出すと、急な雨から身を守ることができました。知らない人とこうして傘を分け合うなんて、なんだか不思議で温かい気持ちになりました。雨がやんでいくにつれて、その優しい出会いが、少女の心に小さな希望を灯してくれたようでした。"
-
-private const val MOCK_DRAFT_TAGGED =
-    "<emphasis>雨に濡れて肩をすぼめる少女の前に</emphasis>、<soft>見知らぬ女性が傘を差し出しました</soft>。よければ、<slow>一緒に入りなさい</slow>。少女は小さく首を振ってから、<emphasis>ありがとうございます</emphasis>、と照れたように笑いました。二人は肩を寄せ合い、雨の音を聞きながら<slow>駅までの道をゆっくり歩きました</slow>。"
-
-/**
- * テーマから読み上げ原稿の下書きを作る画面（UIのみ）。
- * 文章生成エンジン（ローカルLLM）は後続フェーズで接続する。
- */
+/** テーマから読み上げ原稿の下書きを作る画面（端末内LLM）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThemeWriteScreen(
     onBack: () -> Unit,
     onApplyDraft: (text: String, globalTagLabel: String?) -> Unit,
+    llmModelState: StateFlow<LlmModelState>,
+    onDownloadLlmModel: () -> Unit,
+    onImportLlmModel: (Uri) -> Unit,
+    onDeleteLlmModel: () -> Unit,
+    onCancelLlmModelTransfer: () -> Unit,
+    generateDraft: suspend (ThemeTextEngine.Request, (String) -> Unit) -> ThemeTextEngine.Result,
 ) {
+    val llmState by llmModelState.collectAsStateWithLifecycle()
+    val modelReady = llmState is LlmModelState.Ready
+
     var theme by rememberSaveable { mutableStateOf("") }
     var tone by rememberSaveable { mutableStateOf(themeTones.first()) }
     var length by rememberSaveable { mutableStateOf(themeLengths[1]) }
@@ -78,15 +86,50 @@ fun ThemeWriteScreen(
     var draft by remember { mutableStateOf(TextFieldValue()) }
     var hasDraft by remember { mutableStateOf(false) }
     var detectedTag by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var generationJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
 
-    // Mock generation: fills a sample draft after a short delay so the layout can be reviewed.
-    LaunchedEffect(generating) {
-        if (generating) {
-            delay(1800)
-            draft = TextFieldValue(if (autoTagInline) MOCK_DRAFT_TAGGED else MOCK_DRAFT_PLAIN)
-            hasDraft = true
-            detectedTag = if (autoTag) "温かい" else null
-            generating = false
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportLlmModel(uri)
+    }
+
+    fun startGeneration() {
+        if (generating) return
+        error = null
+        hasDraft = false
+        detectedTag = null
+        draft = TextFieldValue()
+        generating = true
+        val streamed = StringBuilder()
+        generationJob = scope.launch {
+            try {
+                val result = generateDraft(
+                    ThemeTextEngine.Request(
+                        theme = theme,
+                        tone = tone,
+                        lengthLabel = length,
+                        keywords = keywords,
+                        extra = extra,
+                        autoTagGlobal = autoTag,
+                        autoTagInline = autoTagInline,
+                    ),
+                ) { token ->
+                    streamed.append(token)
+                    draft = TextFieldValue(streamed.toString())
+                    hasDraft = true
+                }
+                draft = TextFieldValue(result.text)
+                detectedTag = result.globalTagLabel
+                hasDraft = true
+            } catch (cancelled: CancellationException) {
+                if (streamed.isBlank()) hasDraft = false
+            } catch (failure: Exception) {
+                hasDraft = streamed.isNotBlank()
+                error = failure.message ?: "生成に失敗しました"
+            } finally {
+                generating = false
+            }
         }
     }
 
@@ -121,6 +164,66 @@ fun ThemeWriteScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val state = llmState
+            if (state is LlmModelState.Missing || state is LlmModelState.Failed) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        SectionLabel("文章作成AIモデル")
+                        GlassButton(
+                            label = "ダウンロード（2.6GB）",
+                            icon = Icons.Rounded.Download,
+                            onClick = onDownloadLlmModel,
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
+                            Text("ファイルから選ぶ")
+                        }
+                        if (state is LlmModelState.Failed) {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            } else if (
+                state is LlmModelState.Downloading || state is LlmModelState.Importing ||
+                state is LlmModelState.Verifying
+            ) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = when (state) {
+                                    is LlmModelState.Downloading ->
+                                        "ダウンロード中 ${"%.0f".format(state.progress * 100)}%"
+                                    is LlmModelState.Importing ->
+                                        "取り込み中 ${"%.0f".format(state.progress * 100)}%"
+                                    else -> "確認中…"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onCancelLlmModelTransfer) {
+                                Text("キャンセル")
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = {
+                                when (state) {
+                                    is LlmModelState.Downloading -> state.progress
+                                    is LlmModelState.Importing -> state.progress
+                                    else -> 0f
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionLabel("テーマ")
@@ -131,11 +234,6 @@ fun ThemeWriteScreen(
                         singleLine = false,
                         minLines = 2,
                         maxLines = 4,
-                    )
-                    Text(
-                        text = "大まかな内容で大丈夫です。\n箇条書きのメモのような書き方でも構いません。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -190,20 +288,13 @@ fun ThemeWriteScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     ThemeToggleRow(
                         title = "感情タグを自動で付ける",
-                        subtitle = "文章の雰囲気に合う全体タグを選びます",
                         checked = autoTag,
                         onCheckedChange = { autoTag = it },
                     )
                     ThemeToggleRow(
                         title = "本文中のタグも付ける",
-                        subtitle = "間・強調などのタグを本文中にも挿入します",
                         checked = autoTagInline,
                         onCheckedChange = { autoTagInline = it },
-                    )
-                    Text(
-                        text = "タグは Irodori-TTS 使用時に有効です。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -217,7 +308,7 @@ fun ThemeWriteScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { generating = false }) {
+                            TextButton(onClick = { generationJob?.cancel() }) {
                                 Text("キャンセル")
                             }
                         }
@@ -227,21 +318,29 @@ fun ThemeWriteScreen(
                     GlassButton(
                         label = "文章を作る",
                         icon = Icons.Rounded.AutoAwesome,
-                        onClick = {
-                            hasDraft = false
-                            generating = true
-                        },
-                        enabled = theme.isNotBlank(),
+                        onClick = { startGeneration() },
+                        enabled = theme.isNotBlank() && modelReady,
                         accent = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Text(
-                    text = "現在は画面のみの試作です。\n文章生成エンジンは後で接続します。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+                if (modelReady && !generating) {
+                    TextButton(onClick = onDeleteLlmModel) {
+                        Text("モデルを削除")
+                    }
+                }
+            }
+
+            if (error != null && !generating) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = error!!,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
 
             if (hasDraft) {
@@ -280,10 +379,8 @@ fun ThemeWriteScreen(
                         GlassButton(
                             label = "再生成",
                             icon = Icons.Rounded.Refresh,
-                            onClick = {
-                                hasDraft = false
-                                generating = true
-                            },
+                            onClick = { startGeneration() },
+                            enabled = !generating,
                             modifier = Modifier.weight(1f),
                         )
                         GlassButton(
@@ -295,7 +392,7 @@ fun ThemeWriteScreen(
                                     if (autoTag) detectedTag else null,
                                 )
                             },
-                            enabled = draft.text.isNotBlank(),
+                            enabled = draft.text.isNotBlank() && !generating,
                             accent = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -309,25 +406,20 @@ fun ThemeWriteScreen(
 @Composable
 private fun ThemeToggleRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
         GlassSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,

@@ -135,3 +135,88 @@ if (ANDROID)
         "-Wl,--exclude-libs,ALL"
     )
 endif()
+
+# --- Theme-to-draft LLM via llama.cpp -----------------------------------------
+# Same isolation strategy as CrispASR: llama.cpp vendors ggml, so it builds as an
+# ExternalProject sub-build. Only the llama + llama-common libraries are compiled
+# (CPU-only, ARMv8-A baseline) and linked into libirodori_llm.so.
+set(LLAMA_CPP_ARGS
+    -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+    -DANDROID_ABI=${ANDROID_ABI}
+    -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+    -DANDROID_STL=c++_static
+    -DCMAKE_BUILD_TYPE=Release
+    -DLLAMA_BUILD_TESTS=OFF
+    -DLLAMA_BUILD_EXAMPLES=OFF
+    -DLLAMA_BUILD_SERVER=OFF
+    -DLLAMA_BUILD_TOOLS=OFF
+    -DLLAMA_BUILD_APP=OFF
+    -DLLAMA_BUILD_COMMON=ON
+    -DLLAMA_BUILD_MTMD=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DGGML_NATIVE=OFF
+    -DGGML_OPENMP=OFF
+    -DGGML_VULKAN=OFF
+    -DGGML_CUDA=OFF
+    -DGGML_METAL=OFF
+    -DGGML_RPC=OFF
+    -DGGML_BLAS=OFF
+)
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    list(APPEND LLAMA_CPP_ARGS -DGGML_CPU_ARM_ARCH=armv8-a)
+endif()
+
+set(LLAMA_CPP_BIN
+    ${CMAKE_CURRENT_BINARY_DIR}/llama-cpp-prefix/src/llama-cpp-build)
+
+ExternalProject_Add(llama-cpp
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp
+    CMAKE_GENERATOR Ninja
+    CMAKE_ARGS ${LLAMA_CPP_ARGS}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target llama-common
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS
+        <BINARY_DIR>/common/libllama-common.a
+        <BINARY_DIR>/common/libllama-common-base.a
+        <BINARY_DIR>/src/libllama.a
+        <BINARY_DIR>/ggml/src/libggml.a
+        <BINARY_DIR>/ggml/src/libggml-cpu.a
+        <BINARY_DIR>/ggml/src/libggml-base.a
+        <BINARY_DIR>/vendor/cpp-httplib/libcpp-httplib.a
+)
+
+add_library(irodori_llm SHARED
+    jni/llm_jni.cpp
+)
+
+add_dependencies(irodori_llm llama-cpp)
+
+target_include_directories(irodori_llm PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/include
+)
+
+target_link_libraries(irodori_llm PRIVATE
+    ${LLAMA_CPP_BIN}/common/libllama-common.a
+    ${LLAMA_CPP_BIN}/common/libllama-common-base.a
+    ${LLAMA_CPP_BIN}/src/libllama.a
+    ${LLAMA_CPP_BIN}/ggml/src/libggml.a
+    ${LLAMA_CPP_BIN}/ggml/src/libggml-cpu.a
+    ${LLAMA_CPP_BIN}/ggml/src/libggml-base.a
+    ${LLAMA_CPP_BIN}/vendor/cpp-httplib/libcpp-httplib.a
+    log
+)
+
+target_compile_features(irodori_llm PRIVATE cxx_std_17)
+target_compile_options(irodori_llm PRIVATE
+    -fvisibility=hidden
+)
+
+if (ANDROID)
+    target_link_options(irodori_llm PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,--exclude-libs,ALL"
+    )
+endif()

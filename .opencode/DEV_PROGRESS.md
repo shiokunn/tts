@@ -161,6 +161,10 @@ Updated: 2026-12-09
   - Host validation (pre-phase): JMingo/gemma-4-E2B-it-Japanese-GGUF Q8_0 (2.58GB) drafted clean Japanese at ~8 tok/s on device CPU, chose the correct global tag label, and inserted English scoped tags without altering the text; official unsloth Q4_K_M also clean at ~6.3 tok/s. Both GGUFs moved to /sdcard/Download. RAM judged from device: 12GB total.
   - Verification: `:app:compileDebugKotlin` passed; device screencap check of the new screen after install.
 
+- [x] Phase 36: v1.0.2 connect on-device LLM to theme-to-draft (llama.cpp)
+  - Implementation: llama.cpp pinned as submodule (b1b770d) and built via ExternalProject (llama + llama-common only, CPU-only ARMv8-A baseline) into `libirodori_llm.so`; JNI (`llm_jni.cpp`) loads the model, applies its chat template via common with thinking disabled, streams tokens to Kotlin, supports cancel. `ThemeTextEngine` runs draft -> global-tag label choice -> optional scoped-tag annotation with strip-and-compare validation. `LlmModelManager` owns a separate `files/llm/` slot for the fixed JMingo Gemma-4-E2B Japanese Q8_0 GGUF (2,584,629,376 bytes, SHA-256 verified) with resumable download and SAF import. ThemeWriteScreen wired to the engine (streaming draft, progress/cancel, model download/import/delete row); removed mock samples and fine-print helper texts per user request.
+  - Verification: `:app:compileDebugKotlin` passed; CI native build + device E2E (model pushed to debug build, real draft/tag generation) after install.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
