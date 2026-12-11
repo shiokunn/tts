@@ -12,7 +12,7 @@ AutoName: Irodori TTS
 Builds:
   - versionName: '1.0.0'
     versionCode: 28
-    commit: 0000000000000000000000000000000000000000
+    commit: 028ed8500340633bd7154e199541da4a1e143470
     subdir: app
     gradle:
       - yes
