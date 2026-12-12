@@ -104,7 +104,7 @@ class ThemeTextEngine(
             throw IllegalStateException("LLMライブラリを読み込めませんでした")
         }
         if (loadedPath == path && LlmNative.nativeIsLoaded()) return
-        val error = LlmNative.nativeLoad(path, 0)
+        val error = LlmNative.nativeLoad(path, llmLoadThreads())
         if (error.isNotEmpty()) throw IllegalStateException(error)
         loadedPath = path
     }

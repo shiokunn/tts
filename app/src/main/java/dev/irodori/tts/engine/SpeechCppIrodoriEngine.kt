@@ -237,8 +237,7 @@ class SpeechCppIrodoriEngine(
                 ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
             onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
             val loaded = withContext(Dispatchers.IO) {
-                val threads = benchLoadThreads?.coerceIn(1, 16)
-                    ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+                val threads = engineLoadThreads(benchLoadThreads)
                 val value = SpeechCppNative.nativeLoadModel(model.absolutePath, threads)
                 if (value == 0L) {
                     throw IllegalStateException(

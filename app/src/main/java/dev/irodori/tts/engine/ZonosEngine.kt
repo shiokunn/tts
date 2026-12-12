@@ -137,8 +137,7 @@ class ZonosEngine(
                 ?: error("ZONOS3-Miniのファイルがありません。対応モデルからダウンロードしてください。")
             onProgress(0.01f, "モデルを読み込んでいます")
             val loaded = withContext(Dispatchers.IO) {
-                val threads = benchLoadThreads?.coerceIn(1, 16)
-                    ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+                val threads = engineLoadThreads(benchLoadThreads)
                 val value = ZonosNative.nativeLoadModel(
                     backbone.absolutePath,
                     codec.absolutePath,
