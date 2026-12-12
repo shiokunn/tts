@@ -29,6 +29,13 @@ set(SPEECH_INSTALLED_GGML OFF CACHE BOOL "" FORCE)
 if (NOT DEFINED IRODORI_ARM_ARCH OR IRODORI_ARM_ARCH STREQUAL "")
     set(IRODORI_ARM_ARCH "armv8-a")
 endif()
+# Per-engine override (CrispASR only): on-device measurements showed CrispASR's
+# ggml fork runs slower RTF under the performance arch flags than under the
+# baseline, so the performance flavor pins ZONOS to armv8-a while speech.cpp
+# and llama.cpp keep IRODORI_ARM_ARCH. Defaults to the shared arch otherwise.
+if (NOT DEFINED IRODORI_ZONOS_ARM_ARCH OR IRODORI_ZONOS_ARM_ARCH STREQUAL "")
+    set(IRODORI_ZONOS_ARM_ARCH "${IRODORI_ARM_ARCH}")
+endif()
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(GGML_CPU_ARM_ARCH "${IRODORI_ARM_ARCH}" CACHE STRING "" FORCE)
 endif()
@@ -92,7 +99,7 @@ set(CRISPASR_ZONOS_ARGS
     -DGGML_BLAS=OFF
 )
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    list(APPEND CRISPASR_ZONOS_ARGS -DGGML_CPU_ARM_ARCH=${IRODORI_ARM_ARCH})
+    list(APPEND CRISPASR_ZONOS_ARGS -DGGML_CPU_ARM_ARCH=${IRODORI_ZONOS_ARM_ARCH})
 endif()
 
 set(CRISPASR_ZONOS_BIN

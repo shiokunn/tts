@@ -91,7 +91,12 @@ android {
             dimension = "edition"
             externalNativeBuild {
                 cmake {
-                    arguments += listOf("-DIRODORI_ARM_ARCH=armv9-a+dotprod+i8mm+sve2")
+                    // CrispASR measured slower under the armv9 flags; keep its
+                    // ggml on the baseline arch (see CMakeLists.txt).
+                    arguments += listOf(
+                        "-DIRODORI_ARM_ARCH=armv9-a+dotprod+i8mm+sve2",
+                        "-DIRODORI_ZONOS_ARM_ARCH=armv8-a",
+                    )
                 }
             }
         }

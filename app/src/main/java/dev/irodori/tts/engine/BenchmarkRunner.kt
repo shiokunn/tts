@@ -95,8 +95,12 @@ object BenchmarkRunner {
 
     /**
      * Cold + warm synthesis through a TTS engine with fixed seed.
-     * [threads] null = engine default. [warmRepeats] additional warm runs;
-     * a median summary line is emitted when more than one warm run completes.
+     * [threads] null = native auto (availableProcessors, cap 8), deliberately
+     * NOT the production default: the performance flavor defaults production
+     * loads to 4 threads ([engineLoadThreads]) while this chip must keep
+     * measuring native auto for comparability with earlier campaigns.
+     * [warmRepeats] additional warm runs; a median summary line is emitted
+     * when more than one warm run completes.
      */
     suspend fun measureSpeech(
         engine: TtsEngine,
@@ -152,16 +156,26 @@ object BenchmarkRunner {
                     "max=${warmTotals.max()}ms n=${warmTotals.size}"
             }
         } finally {
-            setBenchThreads(engine, null)
+            clearBenchThreads(engine)
             engine.close()
         }
         lines
     }
 
     private fun setBenchThreads(engine: TtsEngine, threads: Int?) {
+        val resolved = threads
+            ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
         when (engine) {
-            is SpeechCppIrodoriEngine -> engine.benchLoadThreads = threads
-            is ZonosEngine -> engine.benchLoadThreads = threads
+            is SpeechCppIrodoriEngine -> engine.benchLoadThreads = resolved
+            is ZonosEngine -> engine.benchLoadThreads = resolved
+            else -> Unit
+        }
+    }
+
+    private fun clearBenchThreads(engine: TtsEngine) {
+        when (engine) {
+            is SpeechCppIrodoriEngine -> engine.benchLoadThreads = null
+            is ZonosEngine -> engine.benchLoadThreads = null
             else -> Unit
         }
     }
