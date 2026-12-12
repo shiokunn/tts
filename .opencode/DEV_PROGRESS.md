@@ -184,7 +184,7 @@ Updated: 2026-12-09
 
 - [x] Phase 41: v1.1.0 retain multiple TTS models, switch active without re-download
   - Implementation: ModelPackManager keeps downloaded/imported GGUFs side by side in packs/content and persists the active selection in ready.json (`active` = file name or `__zonos__`); legacy markers infer active (pair-only => ZONOS, else latest speech file). PackState.Ready gains activeIsZonos/displayName. Download/import no longer wipe other models. Settings delete removes only the active model; supported-models cards delete per model and 入れ替え activates locally. EngineProvider AUTO follows the active selection and unloads speech.cpp/ZONOS when the active file (or ZONOS fingerprint) changes. Engine label now shows the actual file name.
-  - Verification: Kotlin compile; device check: switch Irodori<->ZONOS via 入れ替え with no download, generation routes to the switched engine.
+  - Verification: Kotlin compile both flavors + CI success. On device (1.1.0/1.1.1): ZONOS downloaded under the new code retained the existing Irodori file (2.77 GB total in slot); card badge bug found and fixed in v1.1.1 (speech card showed 使用中 while ZONOS was active). Switch via 入れ替え is instant (no download/progress), badges follow the active selection, and a benchmark generation after switching ran on zonos3-mini-crispasr as expected. Note: that smoke run took far longer than earlier same-day ZONOS timings (cold synth 51.7s, warm 178.2s vs 7.2s/6.6s earlier) under sustained thermal load; correctness/routing confirmed, timing not comparable.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
