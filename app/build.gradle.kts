@@ -13,8 +13,8 @@ android {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 33
-        versionName = "1.1.0"
+        versionCode = 34
+        versionName = "1.1.1"
 
         // speech.cpp and the preserved ONNX dependency both cover 64-bit ABIs. Keep
         // arm64-v8a for devices and x86_64 for emulators; there is no 32-bit build.

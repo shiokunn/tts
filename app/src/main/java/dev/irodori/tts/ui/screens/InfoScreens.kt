@@ -57,6 +57,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v1.1.1",
+        listOf(
+            "モデルカードの使用中表示を修正",
+        ),
+    ),
+    ReleaseEntry(
         "v1.1.0",
         listOf(
             "インストール済みモデルを保持しながら切り替えられるようにしました",
@@ -344,7 +350,7 @@ private fun ModelDownloadCard(
                 val isActive = if (model.companion != null) {
                     ready?.activeIsZonos == true
                 } else {
-                    ready?.modelFile?.name == model.fileName
+                    ready?.activeIsZonos != true && ready?.modelFile?.name == model.fileName
                 }
                 Text(
                     text = if (isActive) "使用中" else "取り込み済み",
