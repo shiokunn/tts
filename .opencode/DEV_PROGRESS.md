@@ -180,7 +180,7 @@ Updated: 2026-12-09
 
 - [x] Phase 40: v1.0.4 in-app benchmark debug screen (removable)
   - Implementation: `engine/BenchmarkRunner.kt` + `ui/screens/BenchmarkScreen.kt` measure in-process (no UI polling): LLM cold load + draft token rate/first-token, speech cold/warm synthesis wall time split at the loaded-progress point for the currently resolved engine, fixed seed/texts. Entry is one button in About ("計測（デバッグ）") hosted from SettingsScreen; deleting those files plus the entry/route restores prior behavior. Replaces flaky adb UI-timing benches for Standard/Performance comparison.
-  - Verification: Kotlin compile both flavors; on-device runs on Standard and Performance release APKs (same conditions), results copied/reported from the screen.
+  - Verification: Kotlin compile both flavors; on-device Standard vs Performance release comparison on arrows Alpha (MT6897) with the in-app timer: Irodori 17 chars steps18 cold synth 71.6s/std vs 65.6s/perf, warm 66.8s vs 67.7s; LLM short draft genRate 2.0 tok/s both (std total 106.5s/204tok, perf 80.5s/154tok incl. tag stage); ZONOS 17 chars warm 6.6s/std vs 7.7s/perf, 53 chars warm 19.7s vs 22.2s. Objump confirms performance libs contain i8mm/dotprod/SVE instructions (standard: none). No clear benefit observed under sustained-load conditions; see audit report. Slot restored to Irodori and Standard APK left installed.
 
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
