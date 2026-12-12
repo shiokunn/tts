@@ -130,6 +130,11 @@ GGUF ファイルをインポートしてください。ダウンロードとイ
 - `v*` タグを push すると GitHub Release に APK が添付されます
 
 CI の APK は GitHub Secrets の固定キーで署名されるため、CI ビルド同士は上書きインストールできます。
+
+リリースAPKには2種類のフレーバーがあります（同一applicationIdのため、切り替えは上書きインストールで行い、モデルや履歴は保持されます）。
+
+- **Standard**（`app-standard-release.apk`）: ARMv8-Aベースラインのカーネル。幅広いARM64端末向け（既定）
+- **Performance**（`app-performance-release.apk`）: ARMv9＋DotProd／i8mm／SVE2カーネル。近年の高性能SoC（FEAT_DotProd・FEAT_I8MM・FEAT_SVEを持つCPU）向けに最適化しています。非対応CPUでは動作しません
 シークレット未設定時（fork やローカル）は debug キーにフォールバックします（その場合は更新のたびにアンインストールが必要です）。
 
 ### ローカル

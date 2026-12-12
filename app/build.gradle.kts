@@ -13,8 +13,8 @@ android {
         applicationId = "dev.irodori.tts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 30
-        versionName = "1.0.2"
+        versionCode = 31
+        versionName = "1.0.3"
 
         // speech.cpp and the preserved ONNX dependency both cover 64-bit ABIs. Keep
         // arm64-v8a for devices and x86_64 for emulators; there is no 32-bit build.
@@ -73,6 +73,26 @@ android {
                 storePassword = ciStorePassword
                 keyAlias = ciKeyAlias
                 keyPassword = ciKeyPassword
+            }
+        }
+    }
+
+    // Two release flavors from the same source/version, same applicationId:
+    // switching builds on a device is a plain reinstall (data/models are kept).
+    // standard   = ARMv8-A baseline kernels (wide compatibility, default)
+    // performance = ARMv9 + DotProd/i8mm/SVE2 kernels for recent SoCs
+    //               (requires FEAT_DotProd + FEAT_I8MM + FEAT_SVE; see CMakeLists)
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+        }
+        create("performance") {
+            dimension = "edition"
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DIRODORI_ARM_ARCH=armv9-a+dotprod+i8mm+sve2")
+                }
             }
         }
     }

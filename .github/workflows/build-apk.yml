@@ -69,18 +69,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testStandardDebugUnitTest --stacktrace
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Build debug APK (standard)
+        run: ./gradlew assembleStandardDebug --stacktrace
 
-      - name: Build release APK (debug-signed, directly installable)
-        run: ./gradlew assembleRelease --stacktrace
+      - name: Build release APKs (standard + performance, debug-signed, directly installable)
+        run: ./gradlew assembleStandardRelease assemblePerformanceRelease --stacktrace
 
       - name: Verify arm64 speech.cpp library in APKs
         run: |
           set -euo pipefail
-          for apk in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+          for apk in app/build/outputs/apk/*/*/*.apk; do
             echo "Checking $apk"
             unzip -l "$apk" | grep -q 'lib/arm64-v8a/libirodori_speech.so' || {
               echo "libirodori_speech.so is missing from $apk"
@@ -115,15 +115,17 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: irodori-tts-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/standard/debug/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload release APK
+      - name: Upload release APKs (standard + performance)
         uses: actions/upload-artifact@v7
         with:
           name: irodori-tts-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/standard/release/*.apk
+            app/build/outputs/apk/performance/release/*.apk
           if-no-files-found: error
           retention-days: 30
 

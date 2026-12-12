@@ -24,8 +24,13 @@ set(SPEECH_INSTALLED_GGML OFF CACHE BOOL "" FORCE)
 # A single ARMv8-A binary keeps the APK installable on every 64-bit Android CPU.
 # Keep this baseline: compiling dotprod/i8mm kernels unconditionally would SIGILL on
 # older ARM64 devices. Runtime feature dispatch is a later optimization.
+# IRODORI_ARM_ARCH comes from the Gradle flavor (standard: unset -> baseline,
+# performance: armv9-a+dotprod+i8mm+sve2). Applied to all three native engines.
+if (NOT DEFINED IRODORI_ARM_ARCH OR IRODORI_ARM_ARCH STREQUAL "")
+    set(IRODORI_ARM_ARCH "armv8-a")
+endif()
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
+    set(GGML_CPU_ARM_ARCH "${IRODORI_ARM_ARCH}" CACHE STRING "" FORCE)
 endif()
 
 # speech.cpp is pinned as a submodule (including its ggml submodule).
@@ -87,7 +92,7 @@ set(CRISPASR_ZONOS_ARGS
     -DGGML_BLAS=OFF
 )
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    list(APPEND CRISPASR_ZONOS_ARGS -DGGML_CPU_ARM_ARCH=armv8-a)
+    list(APPEND CRISPASR_ZONOS_ARGS -DGGML_CPU_ARM_ARCH=${IRODORI_ARM_ARCH})
 endif()
 
 set(CRISPASR_ZONOS_BIN
@@ -164,7 +169,7 @@ set(LLAMA_CPP_ARGS
     -DGGML_BLAS=OFF
 )
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    list(APPEND LLAMA_CPP_ARGS -DGGML_CPU_ARM_ARCH=armv8-a)
+    list(APPEND LLAMA_CPP_ARGS -DGGML_CPU_ARM_ARCH=${IRODORI_ARM_ARCH})
 endif()
 
 set(LLAMA_CPP_BIN
