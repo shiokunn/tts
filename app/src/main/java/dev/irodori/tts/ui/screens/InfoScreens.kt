@@ -28,6 +28,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,12 @@ private data class ReleaseEntry(
 
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
+    ReleaseEntry(
+        "v1.0.4",
+        listOf(
+            "計測デバッグ画面を追加（内部用）",
+        ),
+    ),
     ReleaseEntry(
         "v1.0.3",
         listOf(
@@ -369,6 +376,8 @@ fun AboutScreen(
     onBack: () -> Unit,
     pack: PackState,
     engine: EngineStatus,
+    // DEBUG-ONLY entry point; remove together with BenchmarkScreen.
+    onOpenBenchmark: () -> Unit = {},
 ) {
     val speechVersion = remember {
         runCatching { SpeechCppNative.nativeVersion() }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -423,6 +432,14 @@ fun AboutScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            item {
+                // DEBUG-ONLY: benchmark entry (remove with BenchmarkScreen.kt).
+                GlassCard(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = onOpenBenchmark) {
+                        Text("計測（デバッグ）")
+                    }
                 }
             }
             item {

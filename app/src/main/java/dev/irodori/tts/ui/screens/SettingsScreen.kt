@@ -113,11 +113,13 @@ fun SettingsScreen(
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showBenchmark by remember { mutableStateOf(false) }
     DisposableEffect(showAbout) {
         onAboutOpenChange(showAbout)
         onDispose { onAboutOpenChange(false) }
     }
     BackHandler(enabled = showAbout) { showAbout = false }
+    BackHandler(enabled = showBenchmark) { showBenchmark = false }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -547,7 +549,19 @@ fun SettingsScreen(
                 onBack = { showAbout = false },
                 pack = pack,
                 engine = engine,
+                onOpenBenchmark = { showBenchmark = true },
             )
+        }
+    }
+
+    // DEBUG-ONLY benchmark overlay (remove with BenchmarkScreen.kt).
+    if (showBenchmark) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            BenchmarkScreen(onBack = { showBenchmark = false })
         }
     }
 }

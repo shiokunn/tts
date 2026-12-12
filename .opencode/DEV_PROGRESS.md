@@ -178,6 +178,10 @@ Updated: 2026-12-09
   - Implementation: Gradle productFlavors standard/performance; CMake IRODORI_ARM_ARCH plumbing (default armv8-a) into speech.cpp GGML_CPU_ARM_ARCH and both ExternalProjects (CrispASR, llama.cpp); CI builds standardDebug + standardRelease + performanceRelease, verifies all three .so in every APK, uploads both release APKs in one artifact. Threads/OpenMP unchanged (auto threads, OpenMP OFF) pending on-device A/B data.
   - Verification: Kotlin compile both flavors; CI native build; on-device benchmark Standard vs Performance (same conditions): LLM short draft, Irodori short greeting, ZONOS short text.
 
+- [x] Phase 40: v1.0.4 in-app benchmark debug screen (removable)
+  - Implementation: `engine/BenchmarkRunner.kt` + `ui/screens/BenchmarkScreen.kt` measure in-process (no UI polling): LLM cold load + draft token rate/first-token, speech cold/warm synthesis wall time split at the loaded-progress point for the currently resolved engine, fixed seed/texts. Entry is one button in About ("計測（デバッグ）") hosted from SettingsScreen; deleting those files plus the entry/route restores prior behavior. Replaces flaky adb UI-timing benches for Standard/Performance comparison.
+  - Verification: Kotlin compile both flavors; on-device runs on Standard and Performance release APKs (same conditions), results copied/reported from the screen.
+
 ## Build/environment notes
 - Local `:app:testDebugUnitTest` fails during `processDebugResources` because bundled aapt2 is x86_64 on an aarch64 host.
 - Local `assembleDebug`/`assembleRelease` are unavailable for the same reason; GitHub Actions is authoritative.
