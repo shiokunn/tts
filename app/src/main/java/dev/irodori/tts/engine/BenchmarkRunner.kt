@@ -1,16 +1,26 @@
 package dev.irodori.tts.engine
 
+import android.os.Process
 import dev.irodori.tts.core.LlmModelManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * DEBUG-ONLY measurement helpers for on-device performance comparison
- * (Standard vs Performance flavors). Delete this file together with
- * ui/screens/BenchmarkScreen.kt to remove the feature entirely.
+ * (Standard vs Performance flavors, thread counts). Delete this file together
+ * with ui/screens/BenchmarkScreen.kt to remove the feature entirely.
  *
- * Measurements are taken in-process with wall-clock timestamps around the
- * existing engine/JNI calls, so they do not depend on UI polling.
+ * Intervals (all wall-clock, in-process; no UI polling):
+ * - LLM load: direct nativeLoad call (model + context + template init).
+ * - LLM draft: themeText.generate() start -> first/last token callbacks.
+ *   The tag-choice stage runs after the last draft token, so
+ *   draftRate uses (lastToken-firstToken) and excludes it.
+ * - Speech cold: synthesize() entry -> first progress >= 0.07 (load done,
+ *   emitted by the engine after native load) approximates load time;
+ *   synth start is the first progress >= 0.12. Warm runs repeat the same
+ *   synthesis and report median/min/max.
+ * CPU time is process CPU time (Process.getElapsedCpuTime) over the interval;
+ * cpuCores = cpuDelta / wallDelta estimates average core utilization.
  */
 object BenchmarkRunner {
 
@@ -18,80 +28,151 @@ object BenchmarkRunner {
     private const val TEXT_53 =
         "しとしとと雨が降り続く午後でした。小さな少女は急いでいたので、傘を忘れてしまったことに気づきませんでした。"
 
+    private fun cpuMs(): Long = runCatching { Process.getElapsedCpuTime() }.getOrDefault(0L)
+
+    private fun cores(cpuDeltaMs: Long, wallMs: Long): String =
+        "%.1f".format(cpuDeltaMs.toDouble() / wallMs.coerceAtLeast(1))
+
     /** Cold load + short draft generation through the theme-writing engine. */
     suspend fun measureLlm(
         models: LlmModelManager,
         themeText: ThemeTextEngine,
+        threads: Int = 0,
     ): List<String> = withContext(Dispatchers.Default) {
         val file = models.readyFile()
             ?: return@withContext listOf("LLM: モデルがありません")
         if (!LlmNative.available) return@withContext listOf("LLM: ネイティブ未読込")
+        val tag = if (threads > 0) "t=$threads" else "t=auto"
         themeText.unload()
         val t0 = System.currentTimeMillis()
-        val loadError = LlmNative.nativeLoad(file.absolutePath)
+        val c0 = cpuMs()
+        val loadError = LlmNative.nativeLoad(file.absolutePath, threads)
         val loadMs = System.currentTimeMillis() - t0
+        val loadCpu = cpuMs() - c0
         if (loadError.isNotEmpty()) return@withContext listOf("LLM load失敗: $loadError")
 
-        var tokens = 0L
-        var firstTokenAt = 0L
-        val genStart = System.currentTimeMillis()
-        val result = themeText.generate(
-            ThemeTextEngine.Request(
-                theme = "雨の日に傘を忘れた少女と、駅前で相合い傘をする人との出会い",
-                tone = "ナレーション",
-                lengthLabel = "短文（約200字）",
-                keywords = "",
-                extra = "",
-                autoTagGlobal = true,
-                autoTagInline = false,
-            ),
-        ) {
-            if (tokens == 0L) firstTokenAt = System.currentTimeMillis()
-            tokens++
+        try {
+            var tokens = 0L
+            var firstTokenAt = 0L
+            var lastTokenAt = 0L
+            val genStart = System.currentTimeMillis()
+            val genCpu0 = cpuMs()
+            val result = themeText.generate(
+                ThemeTextEngine.Request(
+                    theme = "雨の日に傘を忘れた少女と、駅前で相合い傘をする人との出会い",
+                    tone = "ナレーション",
+                    lengthLabel = "短文（約200字）",
+                    keywords = "",
+                    extra = "",
+                    autoTagGlobal = true,
+                    autoTagInline = false,
+                ),
+            ) {
+                val now = System.currentTimeMillis()
+                if (tokens == 0L) firstTokenAt = now
+                lastTokenAt = now
+                tokens++
+            }
+            val totalMs = System.currentTimeMillis() - genStart
+            val genCpu = cpuMs() - genCpu0
+            val firstMs = if (firstTokenAt > 0) firstTokenAt - genStart else -1
+            val draftMs = if (lastTokenAt > 0) lastTokenAt - genStart else totalMs
+            val tokenSpanMs = (lastTokenAt - firstTokenAt).coerceAtLeast(1)
+            val draftRate = tokens * 1000.0 / tokenSpanMs
+            val tagStageMs = (totalMs - draftMs).coerceAtLeast(0)
+            listOf(
+                "LLM $tag load: ${loadMs}ms cpuCores=${cores(loadCpu, loadMs)}",
+                "LLM $tag draft(短文): total=${totalMs}ms firstToken=${firstMs}ms " +
+                    "draft=${draftMs}ms tagStage=${tagStageMs}ms tokens=$tokens " +
+                    "draftRate=${"%.1f".format(draftRate)}tok/s cpuCores=${cores(genCpu, totalMs)}",
+                "LLM $tag tag: ${result.globalTagLabel ?: "なし"} / chars=${result.text.length}",
+            )
+        } finally {
+            // Restore auto-thread behavior for normal product use.
+            themeText.unload()
         }
-        val totalMs = System.currentTimeMillis() - genStart
-        val firstMs = if (firstTokenAt > 0) firstTokenAt - genStart else -1
-        val genMs = (totalMs - firstMs).coerceAtLeast(1)
-        val tps = tokens * 1000.0 / genMs
-        listOf(
-            "LLM load: ${loadMs}ms",
-            "LLM draft(短文): total=${totalMs}ms firstToken=${firstMs}ms tokens=$tokens genRate=${"%.1f".format(tps)}tok/s",
-            "LLM tag: ${result.globalTagLabel ?: "なし"} / chars=${result.text.length}",
-        )
     }
 
-    /** Cold + warm synthesis through a TTS engine with fixed seed. */
+    /**
+     * Cold + warm synthesis through a TTS engine with fixed seed.
+     * [threads] null = engine default. [warmRepeats] additional warm runs;
+     * a median summary line is emitted when more than one warm run completes.
+     */
     suspend fun measureSpeech(
         engine: TtsEngine,
         params: GenerationParams,
         use53: Boolean,
+        threads: Int? = null,
+        warmRepeats: Int = 1,
     ): List<String> = withContext(Dispatchers.Default) {
         val text = if (use53) TEXT_53 else GREETING
+        val tag = if (use53) "53字" else "17字"
+        val threadTag = if (threads != null) "t=$threads " else ""
         val lines = mutableListOf<String>()
-        for ((label, cold) in listOf("cold" to true, "warm" to false)) {
-            if (cold) engine.close()
-            var loadAt = 0L
-            val t0 = System.currentTimeMillis()
-            val result = engine.synthesize(
-                SynthesisRequest(
-                    text = text,
-                    voiceCaption = "",
-                    styleCaption = "",
-                    referenceAudio = null,
-                    params = params,
-                ),
-            ) { progress, _ ->
-                if (loadAt == 0L && progress >= 0.07f) {
-                    loadAt = System.currentTimeMillis()
+        setBenchThreads(engine, threads)
+        try {
+            val warmTotals = mutableListOf<Long>()
+            val runs = warmRepeats + 1
+            for (i in 0 until runs) {
+                val cold = i == 0
+                if (cold) engine.close()
+                var loadAt = 0L
+                var synthStartAt = 0L
+                val t0 = System.currentTimeMillis()
+                val c0 = cpuMs()
+                val result = engine.synthesize(
+                    SynthesisRequest(
+                        text = text,
+                        voiceCaption = "",
+                        styleCaption = "",
+                        referenceAudio = null,
+                        params = params,
+                    ),
+                ) { progress, _ ->
+                    val now = System.currentTimeMillis()
+                    if (loadAt == 0L && progress >= 0.07f) loadAt = now
+                    if (synthStartAt == 0L && progress >= 0.12f) synthStartAt = now
                 }
+                val totalMs = System.currentTimeMillis() - t0
+                val cpuDelta = cpuMs() - c0
+                val loadMs = if (loadAt > 0) loadAt - t0 else -1
+                val synthStartMs = if (synthStartAt > 0) synthStartAt - t0 else -1
+                val synthMs = if (loadMs >= 0) (totalMs - loadMs).coerceAtLeast(0) else totalMs
+                val rtf = synthMs.toDouble() / result.durationMs.coerceAtLeast(1)
+                val label = if (cold) "cold" else "warm$i"
+                lines += "${engine.id} $threadTag$tag $label: total=${totalMs}ms " +
+                    "load≈${loadMs}ms synthStart≈${synthStartMs}ms synth≈${synthMs}ms " +
+                    "audio=${result.durationMs}ms rtf≈${"%.2f".format(rtf)} " +
+                    "cpuCores=${cores(cpuDelta, totalMs)}"
+                if (!cold) warmTotals += totalMs
             }
-            val totalMs = System.currentTimeMillis() - t0
-            val loadMs = if (loadAt > 0) loadAt - t0 else -1
-            val synthMs = if (loadMs >= 0) (totalMs - loadMs).coerceAtLeast(0) else totalMs
-            lines += "${engine.id} ${if (use53) "53字" else "17字"} $label: " +
-                "total=${totalMs}ms load≈${loadMs}ms synth≈${synthMs}ms " +
-                "audio=${result.durationMs}ms"
+            if (warmTotals.size > 1) {
+                lines += "${engine.id} $threadTag$tag warmStats: " +
+                    "median=${medianMs(warmTotals)}ms min=${warmTotals.min()}ms " +
+                    "max=${warmTotals.max()}ms n=${warmTotals.size}"
+            }
+        } finally {
+            setBenchThreads(engine, null)
+            engine.close()
         }
         lines
+    }
+
+    private fun setBenchThreads(engine: TtsEngine, threads: Int?) {
+        when (engine) {
+            is SpeechCppIrodoriEngine -> engine.benchLoadThreads = threads
+            is ZonosEngine -> engine.benchLoadThreads = threads
+            else -> Unit
+        }
+    }
+
+    private fun medianMs(values: List<Long>): Long {
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2
+        }
     }
 }

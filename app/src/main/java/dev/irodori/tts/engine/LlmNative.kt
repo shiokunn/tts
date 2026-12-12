@@ -18,8 +18,8 @@ object LlmNative {
         false
     }
 
-    /** Loads the model at [path]. Returns "" on success, otherwise an error message. */
-    external fun nativeLoad(path: String): String
+    /** Loads the model at [path] (threads <= 0 = auto). Returns "" on success, otherwise an error message. */
+    external fun nativeLoad(path: String, threads: Int): String
 
     external fun nativeUnload()
 

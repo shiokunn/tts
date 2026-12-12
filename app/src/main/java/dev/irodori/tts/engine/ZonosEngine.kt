@@ -34,6 +34,10 @@ class ZonosEngine(
 
     private val loadMutex = Mutex()
     private val synthesisMutex = Mutex()
+
+    /** DEBUG-ONLY (BenchmarkRunner): overrides load thread count; null = auto. */
+    @Volatile
+    var benchLoadThreads: Int? = null
     private val generatedDir = File(context.filesDir, "generated").apply { mkdirs() }
 
     @Volatile
@@ -133,7 +137,8 @@ class ZonosEngine(
                 ?: error("ZONOS3-Miniのファイルがありません。対応モデルからダウンロードしてください。")
             onProgress(0.01f, "モデルを読み込んでいます")
             val loaded = withContext(Dispatchers.IO) {
-                val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+                val threads = benchLoadThreads?.coerceIn(1, 16)
+                    ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
                 val value = ZonosNative.nativeLoadModel(
                     backbone.absolutePath,
                     codec.absolutePath,

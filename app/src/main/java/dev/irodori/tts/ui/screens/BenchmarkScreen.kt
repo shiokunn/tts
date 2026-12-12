@@ -3,8 +3,13 @@ package dev.irodori.tts.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +42,7 @@ import dev.irodori.tts.IrodoriApp
 import dev.irodori.tts.engine.BenchmarkRunner
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
+import dev.irodori.tts.ui.components.GlassChip
 import dev.irodori.tts.ui.components.GlassIconButton
 import dev.irodori.tts.ui.components.SectionLabel
 import kotlinx.coroutines.CancellationException
@@ -46,9 +51,9 @@ import kotlinx.coroutines.launch
 
 /**
  * DEBUG-ONLY benchmark screen (delete this file and its About entry to remove).
- * Runs fixed workloads through the real engines and reports in-process timings:
- * cold/warm model load, LLM token rate, and synthesis wall time.
+ * Runs fixed workloads through the real engines and reports in-process timings.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BenchmarkScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -58,15 +63,30 @@ fun BenchmarkScreen(onBack: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var results by remember { mutableStateOf<List<String>>(emptyList()) }
+    var threadSel by remember { mutableStateOf<String?>(null) }
+    val threads: Int? = when (threadSel) {
+        "4" -> 4
+        "6" -> 6
+        "8" -> 8
+        else -> null
+    }
     val scope = rememberCoroutineScope()
+
+    fun batteryTempC(): String {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return "?"
+        val t = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        return if (t == Int.MIN_VALUE) "?" else "%.1f".format(t / 10.0)
+    }
 
     fun run(label: String, block: suspend () -> List<String>) {
         if (running) return
         running = true
+        val tempBefore = batteryTempC()
         job = scope.launch {
             try {
                 val lines = block()
-                results = results + lines
+                results = results + lines + "battery: ${tempBefore}°C -> ${batteryTempC()}°C ($label)"
             } catch (cancelled: CancellationException) {
                 results = results + "$label: キャンセル"
             } catch (failure: Exception) {
@@ -116,6 +136,19 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace,
                     )
+                    SectionLabel("スレッド数")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (opt in listOf(null, "4", "6", "8")) {
+                            GlassChip(
+                                label = opt ?: "自動",
+                                selected = threadSel == opt,
+                                onClick = { threadSel = opt },
+                            )
+                        }
+                    }
                     if (running) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
@@ -129,7 +162,11 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                         label = "LLMを計測",
                         onClick = {
                             run("LLM") {
-                                BenchmarkRunner.measureLlm(container.llmModels, container.themeText)
+                                BenchmarkRunner.measureLlm(
+                                    container.llmModels,
+                                    container.themeText,
+                                    threads = threads ?: 0,
+                                )
                             }
                         },
                         enabled = !running,
@@ -143,13 +180,15 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionLabel("音声合成（現在のエンジン）")
                     GlassButton(
-                        label = "17字を計測（cold+warm）",
+                        label = "17字を計測（cold+warm×3）",
                         onClick = {
                             run("speech17") {
                                 BenchmarkRunner.measureSpeech(
                                     engine = container.engines.resolveNow(),
                                     params = container.settings.state.value.toGenerationParams().copy(seed = 1),
                                     use53 = false,
+                                    threads = threads,
+                                    warmRepeats = 3,
                                 )
                             }
                         },
@@ -164,6 +203,8 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     engine = container.engines.resolveNow(),
                                     params = container.settings.state.value.toGenerationParams().copy(seed = 1),
                                     use53 = true,
+                                    threads = threads,
+                                    warmRepeats = 1,
                                 )
                             }
                         },

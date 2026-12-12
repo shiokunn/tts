@@ -76,7 +76,7 @@ int pick_threads() {
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_irodori_tts_engine_LlmNative_nativeLoad(JNIEnv * env, jobject, jstring path_value) {
+Java_dev_irodori_tts_engine_LlmNative_nativeLoad(JNIEnv * env, jobject, jstring path_value, jint threads_arg) {
     try {
         g_last_status = kOk;
         g_last_error.clear();
@@ -114,7 +114,7 @@ Java_dev_irodori_tts_engine_LlmNative_nativeLoad(JNIEnv * env, jobject, jstring 
         }
 
         llama_context_params ctx_params = llama_context_default_params();
-        const int threads = pick_threads();
+        const int threads = threads_arg > 0 ? threads_arg : pick_threads();
         ctx_params.n_ctx = 8192;
         ctx_params.n_batch = 1024;
         ctx_params.n_threads = threads;

@@ -33,6 +33,10 @@ class SpeechCppIrodoriEngine(
 
     private val loadMutex = Mutex()
     private val synthesisMutex = Mutex()
+
+    /** DEBUG-ONLY (BenchmarkRunner): overrides load thread count; null = auto. */
+    @Volatile
+    var benchLoadThreads: Int? = null
     private val cacheDir = File(context.cacheDir, "speechcpp").apply { mkdirs() }
     private val generatedDir = File(context.filesDir, "generated").apply { mkdirs() }
 
@@ -233,7 +237,8 @@ class SpeechCppIrodoriEngine(
                 ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
             onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
             val loaded = withContext(Dispatchers.IO) {
-                val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+                val threads = benchLoadThreads?.coerceIn(1, 16)
+                    ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
                 val value = SpeechCppNative.nativeLoadModel(model.absolutePath, threads)
                 if (value == 0L) {
                     throw IllegalStateException(
