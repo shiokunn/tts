@@ -649,7 +649,8 @@ fun GenerateScreen(
                     onBack = { infoPage = null },
                     pack = pack,
                     onDownload = vm::downloadModel,
-                    onDelete = vm::deletePack,
+                    onDelete = vm::deleteModel,
+                    onActivate = vm::activateModel,
                     onCancelDownload = vm::cancelPackDownload,
                 )
                 null -> Unit

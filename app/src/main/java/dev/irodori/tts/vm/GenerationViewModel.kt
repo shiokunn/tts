@@ -452,6 +452,12 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deletePack() = packs.delete()
 
+    fun activateModel(model: ModelPackDefaults.DownloadableModel) =
+        packs.activateDownloadable(model)
+
+    fun deleteModel(model: ModelPackDefaults.DownloadableModel) =
+        packs.deleteDownloadable(model)
+
     fun downloadLlmModel() = container.llmModels.download()
 
     fun importLlmModel(uri: Uri) = container.llmModels.import(uri)

@@ -512,7 +512,10 @@ fun SettingsScreen(
     }
 
     if (showDeleteConfirm) {
-        val modelName = (pack as? PackState.Ready)?.modelFile?.name
+        val readyPack = pack as? PackState.Ready
+        val modelName = readyPack?.let {
+            if (it.activeIsZonos) "ZONOS3-Mini" else it.modelFile?.name
+        }
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("モデルを削除") },
@@ -622,7 +625,11 @@ private fun SettingsAccordionSection(
 }
 
 private fun modelSummary(pack: PackState): String = when (pack) {
-    is PackState.Ready -> pack.modelFile?.name ?: "準備完了"
+    is PackState.Ready -> if (pack.activeIsZonos) {
+        "ZONOS3-Mini"
+    } else {
+        pack.modelFile?.name ?: "準備完了"
+    }
     is PackState.Importing, is PackState.Downloading -> "取り込み中…"
     is PackState.Verifying, is PackState.Extracting -> "確認中…"
     is PackState.Failed -> "エラー"
@@ -681,7 +688,9 @@ private fun PackStateView(pack: PackState) {
                 color = MaterialTheme.colorScheme.tertiary,
             )
             val model = pack.modelFile
-            PackHint(model?.name ?: "GGUFが見つかりません")
+            PackHint(
+                if (pack.activeIsZonos) "ZONOS3-Mini" else model?.name ?: "GGUFが見つかりません",
+            )
         }
 
         is PackState.Failed -> {

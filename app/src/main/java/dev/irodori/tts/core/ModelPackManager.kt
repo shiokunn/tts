@@ -52,9 +52,15 @@ sealed interface PackState {
         val root: File,
         val sizeBytes: Long,
         val downloadedAt: Long,
-        /** The GGUF consumed by speech.cpp, or null for an older ONNX/ZIP pack. */
+        /** The active speech.cpp GGUF (retained models may also be present). */
         val modelFile: File? = null,
-    ) : PackState
+        /** True when the ZONOS3-Mini pair is the active model. */
+        val activeIsZonos: Boolean = false,
+    ) : PackState {
+        /** User-facing name of the active model. */
+        val displayName: String
+            get() = if (activeIsZonos) "ZONOS3-Mini" else modelFile?.name ?: "—"
+    }
     data class Failed(val message: String) : PackState
 }
 
@@ -91,24 +97,109 @@ class ModelPackManager(
 
     fun refresh() {
         val root = contentDir
-        val files = if (root.isDirectory) {
-            root.walkTopDown().filter { it.isFile }.toList()
+        // Models are retained side by side; switching only changes the active
+        // selection persisted in ready.json (no re-download needed).
+        val ggufs = if (root.isDirectory) {
+            root.listFiles()?.filter {
+                it.isFile && it.extension.equals("gguf", ignoreCase = true)
+            }.orEmpty()
         } else {
             emptyList()
         }
-        val ready = markerFile.exists() && files.isNotEmpty()
+        val zonosPair = ggufs.any { it.name == ZonosEngine.BACKBONE_NAME } &&
+            ggufs.any { it.name == ZonosEngine.CODEC_NAME }
+        val speechFiles = ggufs.filter {
+            it.name != ZonosEngine.BACKBONE_NAME && it.name != ZonosEngine.CODEC_NAME
+        }
+        val markerActive = readMarkerActive()
+        val activeIsZonos = when {
+            markerActive == ACTIVE_ZONOS -> zonosPair
+            markerActive != null -> false
+            // Legacy marker (no active recorded): pair-only installs are ZONOS.
+            else -> zonosPair && speechFiles.isEmpty()
+        }
+        val activeSpeech = speechFiles.firstOrNull { it.name == markerActive }
+            ?: speechFiles.maxByOrNull { it.lastModified() }
         _state.value = when {
-            ready -> PackState.Ready(
+            ggufs.isNotEmpty() -> PackState.Ready(
                 root = root,
-                sizeBytes = files.sumOf { it.length() },
-                downloadedAt = markerFile.lastModified(),
-                modelFile = files
-                    .filter { it.extension.equals("gguf", ignoreCase = true) }
-                    .maxByOrNull { it.lastModified() },
+                sizeBytes = ggufs.sumOf { it.length() },
+                downloadedAt = markerFile.lastModified().takeIf { it > 0 }
+                    ?: ggufs.maxOf { it.lastModified() },
+                modelFile = activeSpeech,
+                activeIsZonos = activeIsZonos,
             )
             settings.state.value.packUrl.isBlank() -> PackState.NotConfigured
             else -> PackState.Idle
         }
+    }
+
+    /** Makes an already-downloaded model active without downloading again. */
+    fun activateDownloadable(model: ModelPackDefaults.DownloadableModel) {
+        val root = contentDir
+        val present = if (model.companion != null) {
+            File(root, ZonosEngine.BACKBONE_NAME).isFile && File(root, ZonosEngine.CODEC_NAME).isFile
+        } else {
+            File(root, model.fileName).isFile
+        }
+        if (!present) return
+        persistActive(if (model.companion != null) ACTIVE_ZONOS else model.fileName, model.url)
+        refresh()
+    }
+
+    /** Deletes one retained model (a pair for ZONOS3-Mini), keeping the others. */
+    fun deleteDownloadable(model: ModelPackDefaults.DownloadableModel) {
+        job?.cancel()
+        job = null
+        if (model.companion != null) {
+            deleteModelFiles(setOf(ZonosEngine.BACKBONE_NAME, ZonosEngine.CODEC_NAME))
+        } else {
+            deleteModelFiles(setOf(model.fileName))
+        }
+    }
+
+    private fun deleteModelFiles(names: Set<String>) {
+        val wasActive = names.any { name ->
+            val active = readMarkerActive()
+            name == active || (ACTIVE_ZONOS == active && name in ZONOS_NAMES)
+        }
+        names.forEach { File(contentDir, it).delete() }
+        if (wasActive) {
+            // Fall back to another retained model, if any.
+            val remaining = contentDir.listFiles()?.filter {
+                it.isFile && it.extension.equals("gguf", ignoreCase = true)
+            }.orEmpty()
+            val pair = remaining.any { it.name == ZonosEngine.BACKBONE_NAME } &&
+                remaining.any { it.name == ZonosEngine.CODEC_NAME }
+            val nextSpeech = remaining
+                .filter { it.name !in ZONOS_NAMES }
+                .maxByOrNull { it.lastModified() }
+            when {
+                nextSpeech != null -> persistActive(nextSpeech.name, "")
+                pair -> persistActive(ACTIVE_ZONOS, "")
+                else -> markerFile.delete()
+            }
+        }
+        refresh()
+    }
+
+    private fun persistActive(active: String, sourceUrl: String) {
+        packsDir.mkdirs()
+        val existing = runCatching { JSONObject(markerFile.readText()) }.getOrNull()
+        val url = sourceUrl.ifBlank { existing?.optString("url").orEmpty() }
+        markerFile.writeText(
+            JSONObject().apply {
+                put("url", url)
+                put("downloadedAt", System.currentTimeMillis())
+                put("active", active)
+            }.toString(),
+        )
+    }
+
+    private fun readMarkerActive(): String? {
+        if (!markerFile.exists()) return null
+        val obj = runCatching { JSONObject(markerFile.readText()) }.getOrNull() ?: return null
+        return obj.optString("active").takeIf { it.isNotBlank() }
     }
 
     fun download(
@@ -291,7 +382,6 @@ class ModelPackManager(
                         partFile.delete()
                     }
                 }
-                contentDir.deleteRecursively()
                 contentDir.mkdirs()
                 stagingDir.listFiles()?.forEach { staged ->
                     val target = File(contentDir, staged.name)
@@ -301,7 +391,10 @@ class ModelPackManager(
                 }
                 stagingDir.deleteRecursively()
                 partUrlFile.delete()
-                writeMarker(model.url)
+                persistActive(
+                    if (model.companion != null) ACTIVE_ZONOS else model.fileName,
+                    model.url,
+                )
                 refresh()
             } catch (cancel: CancellationException) {
                 refresh()
@@ -329,11 +422,19 @@ class ModelPackManager(
         job = null
     }
 
+    /** Deletes only the active model; other retained models stay available. */
     fun delete() {
         job?.cancel()
         job = null
-        packsDir.deleteRecursively()
-        _state.value = if (settings.state.value.packUrl.isBlank()) PackState.NotConfigured else PackState.Idle
+        val ready = _state.value as? PackState.Ready
+        when {
+            ready?.activeIsZonos == true -> deleteModelFiles(ZONOS_NAMES)
+            ready?.modelFile != null -> deleteModelFiles(setOf(ready.modelFile!!.name))
+            else -> {
+                packsDir.deleteRecursively()
+                refresh()
+            }
+        }
     }
 
     fun dismissError() {
@@ -419,7 +520,6 @@ class ModelPackManager(
             contentDir.mkdirs()
             extractZip(downloaded, contentDir)
         } else {
-            contentDir.deleteRecursively()
             contentDir.mkdirs()
             val destination = File(contentDir, fileName)
             if (!downloaded.renameTo(destination)) {
@@ -429,7 +529,11 @@ class ModelPackManager(
         }
         downloaded.delete()
         partUrlFile.delete()
-        writeMarker(sourceUrl)
+        if (fileName.endsWith(".zip", ignoreCase = true)) {
+            writeMarker(sourceUrl)
+        } else {
+            persistActive(fileName, sourceUrl)
+        }
         refresh()
     }
 
@@ -493,6 +597,9 @@ class ModelPackManager(
     }
 
     companion object {
+        private const val ACTIVE_ZONOS = "__zonos__"
+        private val ZONOS_NAMES = setOf(ZonosEngine.BACKBONE_NAME, ZonosEngine.CODEC_NAME)
+
         private fun formatBytes(bytes: Long): String = when {
             bytes >= 1_000_000_000L -> "%.2f GB".format(bytes / 1_000_000_000f)
             bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000f)

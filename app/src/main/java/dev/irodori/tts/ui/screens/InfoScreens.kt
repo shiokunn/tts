@@ -57,6 +57,12 @@ private data class ReleaseEntry(
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
     ReleaseEntry(
+        "v1.1.0",
+        listOf(
+            "インストール済みモデルを保持しながら切り替えられるようにしました",
+        ),
+    ),
+    ReleaseEntry(
         "v1.0.4",
         listOf(
             "計測デバッグ画面を追加（内部用）",
@@ -269,7 +275,8 @@ fun SupportedModelsScreen(
     onBack: () -> Unit,
     pack: PackState,
     onDownload: (ModelPackDefaults.DownloadableModel) -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (ModelPackDefaults.DownloadableModel) -> Unit,
+    onActivate: (ModelPackDefaults.DownloadableModel) -> Unit,
     onCancelDownload: () -> Unit,
 ) {
     val groups = remember { ModelPackDefaults.DOWNLOADABLE_MODELS.groupBy { it.family } }
@@ -291,6 +298,7 @@ fun SupportedModelsScreen(
                         busy = busy,
                         onDownload = onDownload,
                         onDelete = onDelete,
+                        onActivate = onActivate,
                         onCancelDownload = onCancelDownload,
                     )
                 }
@@ -306,10 +314,12 @@ private fun ModelDownloadCard(
     pack: PackState,
     busy: Boolean,
     onDownload: (ModelPackDefaults.DownloadableModel) -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (ModelPackDefaults.DownloadableModel) -> Unit,
+    onActivate: (ModelPackDefaults.DownloadableModel) -> Unit,
     onCancelDownload: () -> Unit,
 ) {
-    val root = (pack as? PackState.Ready)?.root
+    val ready = pack as? PackState.Ready
+    val root = ready?.root
     val installed = root != null && File(root, model.fileName).isFile &&
         (model.companion == null || File(root, model.companion.fileName).isFile)
     val downloading = pack as? PackState.Downloading
@@ -331,13 +341,22 @@ private fun ModelDownloadCard(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val isActive = if (model.companion != null) {
+                    ready?.activeIsZonos == true
+                } else {
+                    ready?.modelFile?.name == model.fileName
+                }
                 Text(
-                    text = "取り込み済み",
+                    text = if (isActive) "使用中" else "取り込み済み",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                 )
-                GlassButton(label = "削除", onClick = onDelete)
+                if (!isActive) {
+                    GlassButton(label = "入れ替え", onClick = { onActivate(model) })
+                    Spacer(Modifier.width(8.dp))
+                }
+                GlassButton(label = "削除", onClick = { onDelete(model) })
             }
             downloading != null &&
                 (downloading.fileName == model.fileName ||
@@ -400,7 +419,7 @@ fun AboutScreen(
                     SectionTitle(title = "モデル")
                     val ready = pack as? PackState.Ready
                     if (ready != null) {
-                        InfoRow(label = "現在のモデル", value = ready.modelFile?.name ?: "—")
+                        InfoRow(label = "現在のモデル", value = ready.displayName)
                         InfoRow(label = "サイズ", value = formatBytes(ready.sizeBytes))
                         InfoRow(label = "状態", value = "取り込み済み")
                     } else {

@@ -1,6 +1,7 @@
 package dev.irodori.tts.engine
 
 import android.content.Context
+import java.io.File
 import dev.irodori.tts.core.EngineMode
 import dev.irodori.tts.core.ModelPackManager
 import dev.irodori.tts.core.PackState
@@ -45,13 +46,33 @@ class EngineProvider(
         // Deleting or replacing the GGUF must also release the native model (and its
         // ~1.7 GB of weights) instead of leaving an orphaned handle in RAM.
         scope.launch {
+            var lastSpeechPath: String? = null
+            var lastZonosFingerprint: String? = null
             packs.state.collect { pack ->
                 val ready = pack as? PackState.Ready
-                if (ready == null || ready.modelFile == null) {
+                // Unload speech.cpp whenever the active speech file changes
+                // (model switch must not keep the previous weights resident).
+                val speechPath = ready
+                    ?.takeIf { !it.activeIsZonos }
+                    ?.modelFile
+                    ?.absolutePath
+                if (speechPath != lastSpeechPath) {
                     speech.close()
+                    lastSpeechPath = speechPath
                 }
-                if (ready == null || !ZonosEngine.hasModelFiles(ready.root)) {
+                val zonosFingerprint = ready?.let { r ->
+                    val backbone = File(r.root, ZonosEngine.BACKBONE_NAME)
+                    val codec = File(r.root, ZonosEngine.CODEC_NAME)
+                    if (backbone.isFile && codec.isFile) {
+                        "${backbone.length()}:${backbone.lastModified()}/" +
+                            "${codec.length()}:${codec.lastModified()}"
+                    } else {
+                        null
+                    }
+                }
+                if (zonosFingerprint != lastZonosFingerprint) {
                     zonos.close()
+                    lastZonosFingerprint = zonosFingerprint
                 }
             }
         }
@@ -71,8 +92,10 @@ class EngineProvider(
         EngineMode.SPEECH_CPP -> speech
         EngineMode.ZONOS -> zonos
         EngineMode.AUTO -> when {
-            zonosReady(packs.state.value) -> zonos
+            (packs.state.value as? PackState.Ready)?.activeIsZonos == true &&
+                zonosReady(packs.state.value) -> zonos
             ggufReady(packs.state.value) -> speech
+            zonosReady(packs.state.value) -> zonos
             packs.state.value is PackState.Ready -> stub
             else -> system
         }
@@ -120,7 +143,8 @@ class EngineProvider(
         }
         val nativeAvailable = SpeechCppNative.available
         val speechLabel = when {
-            ready -> "Irodori v5-Small (speech.cpp / CPU)"
+            ready -> (pack as? PackState.Ready)?.modelFile?.let { "speech.cpp（${it.name}）" }
+                ?: "speech.cpp（GGUF未準備）"
             !nativeAvailable -> "speech.cpp（ネイティブ未読込）"
             else -> "speech.cpp（GGUF未準備）"
         }
@@ -157,7 +181,7 @@ class EngineProvider(
                 isStub = false,
             )
             EngineMode.AUTO -> when {
-                zonosReadyNow -> EngineStatus(
+                zonosReadyNow && (pack as? PackState.Ready)?.activeIsZonos == true -> EngineStatus(
                     label = zonosLabel,
                     detail = zonosDetail,
                     packReady = true,
@@ -166,6 +190,12 @@ class EngineProvider(
                 ready -> EngineStatus(
                     label = speechLabel,
                     detail = "GGUFが準備済みです。\nspeech.cpp のCPU推論を使用します。",
+                    packReady = true,
+                    isStub = false,
+                )
+                zonosReadyNow -> EngineStatus(
+                    label = zonosLabel,
+                    detail = zonosDetail,
                     packReady = true,
                     isStub = false,
                 )
