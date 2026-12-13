@@ -195,17 +195,28 @@ object BenchmarkRunner {
         stepsList: List<Int> = listOf(0, 4, 8, 12, 18),
         repeats: Int = 3,
         batteryTempProvider: () -> String = { "?" },
-    ): List<String> = withContext(Dispatchers.Default) {
+    ): List<String> {
+        // Steps only have meaning for the speech.cpp engine (and there only
+        // when the model takes the option). Refuse other engines up front
+        // instead of producing meaningless rows.
+        if (engine !is SpeechCppIrodoriEngine) {
+            return listOf(
+                "stepsスイープはspeech.cppエンジン専用です（現在のエンジン: ${engine.id}）",
+            )
+        }
+        return withContext(Dispatchers.Default) {
         val text = if (use53) TEXT_53 else GREETING
         val tag = if (use53) "53字" else "17字"
         val lines = mutableListOf<String>()
         setBenchThreads(engine, threads)
         try {
-            // Ensure the model is loaded once (first synth below would do it,
-            // but an explicit first run keeps step rows comparable).
             for (steps in stepsList) {
                 val params = baseParams.copy(steps = steps, seed = 1)
                 val totals = mutableListOf<Long>()
+                // RTF computed per run (that run's own audio duration), then
+                // medianed — never derived from a median total over a
+                // possibly different last run's duration.
+                val rtfs = mutableListOf<Double>()
                 var lastAudioMs = 0L
                 var lastTimings: SynthTimings? = null
                 repeat(repeats) { i ->
@@ -219,23 +230,29 @@ object BenchmarkRunner {
                         ),
                     ) { _, _ -> }
                     lastAudioMs = result.durationMs
-                    if (engine is SpeechCppIrodoriEngine) {
-                        lastTimings = engine.lastTimings
+                    val t = engine.lastTimings
+                    lastTimings = t
+                    totals += t.totalMs
+                    if (i > 0 && result.durationMs > 0 && t.totalMs > 0) {
+                        rtfs += t.totalMs.toDouble() / result.durationMs.toDouble()
                     }
-                    totals += lastTimings?.totalMs?.takeIf { it > 0 } ?: 0L
-                    if (i == 0 && engine is SpeechCppIrodoriEngine) {
+                    if (i == 0) {
                         lines += "model: ${engine.modelInfo}"
                     }
                 }
-                val measured = totals.drop(1).filter { it > 0 }
-                val median = if (measured.isNotEmpty()) medianMs(measured) else 0L
-                val rtf = if (lastAudioMs > 0) {
-                    "%.2f".format(median.toDouble() / lastAudioMs)
+                val measuredTotals = totals.drop(1).filter { it > 0 }
+                val median = if (measuredTotals.isNotEmpty()) medianMs(measuredTotals) else 0L
+                val medianRtf = if (rtfs.isNotEmpty()) {
+                    val sorted = rtfs.sorted()
+                    val mid = sorted.size / 2
+                    if (sorted.size % 2 == 1) sorted[mid]
+                    else (sorted[mid - 1] + sorted[mid]) / 2.0
                 } else {
-                    "?"
+                    Double.NaN
                 }
+                val rtfText = if (medianRtf.isFinite()) "%.2f".format(medianRtf) else "?"
                 lines += "${engine.id} $tag steps=$steps (${if (steps == 0) "model-default" else steps}): " +
-                    "medianTotal=${median}ms audio=${lastAudioMs}ms rtf≈$rtf " +
+                    "medianTotal=${median}ms audio=${lastAudioMs}ms rtf≈$rtfText " +
                     "rss=${rssKiB()}KiB batt=${batteryTempProvider()}C " +
                     "runs=${totals.joinToString(",")}"
                 lastTimings?.let { lines += "  stages: ${it.summary(lastAudioMs)}" }
@@ -245,6 +262,7 @@ object BenchmarkRunner {
             engine.close()
         }
         lines
+        }
     }
 
     private fun setBenchThreads(engine: TtsEngine, threads: Int?) {

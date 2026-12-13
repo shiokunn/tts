@@ -47,6 +47,13 @@ object SpeechCppNative {
 
     external fun nativeLastStatus(): Int
 
+    /**
+     * Directly measured stage timings of the last synthesis on this handle
+     * (speech.cpp internal Stats via the timing patch), or "" when unavailable.
+     * Format: "text=.. sampling=.. codec=.. firstAudio=.. tokens=.. frames=.. samples=.."
+     */
+    external fun nativeLastTiming(handle: Long): String
+
     external fun nativeLastError(): String
 
     external fun nativeLogTail(): String

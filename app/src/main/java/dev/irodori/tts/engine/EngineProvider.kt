@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -42,7 +43,15 @@ class EngineProvider(
     private val speech = SpeechCppIrodoriEngine(context, packs)
     private val zonos = ZonosEngine(context, packs)
 
+    /** Capabilities of the currently loaded speech.cpp model; null before load/after unload. */
+    private val _speechCapabilities = MutableStateFlow<ModelCapabilities?>(null)
+    val speechCapabilities: StateFlow<ModelCapabilities?> = _speechCapabilities
+
+    @Volatile
+    private var preloadJob: kotlinx.coroutines.Job? = null
+
     init {
+        speech.onCapabilities = { caps -> _speechCapabilities.value = caps }
         // Deleting or replacing the GGUF must also release the native model (and its
         // ~1.7 GB of weights) instead of leaving an orphaned handle in RAM.
         scope.launch {
@@ -57,6 +66,8 @@ class EngineProvider(
                     ?.modelFile
                     ?.absolutePath
                 if (speechPath != lastSpeechPath) {
+                    preloadJob?.cancel()
+                    preloadJob = null
                     speech.close()
                     lastSpeechPath = speechPath
                 }
@@ -113,7 +124,14 @@ class EngineProvider(
     fun preloadActive() {
         val engine = resolveNow()
         if (engine.isStub) return
-        scope.launch { runCatching { engine.preload() } }
+        // Dedupe: a second request while one is in flight is a no-op (the
+        // in-flight load serves both); the previous job is only replaced
+        // once finished. Cancellation of the job prevents a queued load from
+        // starting; a load already inside native code finishes but the
+        // engine's epoch guard discards it if the model switched meanwhile.
+        val running = preloadJob
+        if (running != null && running.isActive) return
+        preloadJob = scope.launch { runCatching { engine.preload() } }
     }
 
     /** Routes cancellation to the engine that may currently be inside a blocking native call. */
@@ -123,6 +141,8 @@ class EngineProvider(
     }
 
     fun release() {
+        preloadJob?.cancel()
+        preloadJob = null
         speech.close()
         zonos.close()
         system.close()

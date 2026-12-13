@@ -1,0 +1,97 @@
+diff --git a/include/speech.h b/include/speech.h
+index 5564c73..4b70f2f 100644
+--- a/include/speech.h
++++ b/include/speech.h
+@@ -1531,6 +1531,22 @@ SPEECH_API int64_t speech_result_seed(const speech_result * result);
+  */
+ SPEECH_API uint64_t speech_result_samples(const speech_result * result);
+ 
++/**
++ * Directly measured synthesis stage timings of a request, in seconds: the "text" time covers
++ * tokenization and the text/caption/style/duration preparation, "sampling" the diffusion/AR
++ * sampling loop, "codec" the codec decoding, and "first_audio" the time from the start of the
++ * synthesis to the first audio passed to the callback. Zeros for models that do not report
++ * timings and for results of other tasks.
++ */
++typedef struct speech_timing {
++    double text_seconds, sampling_seconds, codec_seconds, first_audio_seconds;
++    int64_t tokens, frames;
++    uint64_t samples;
++} speech_timing;
++
++/** Fills `timing` from the result; an error when either pointer is NULL. */
++SPEECH_API speech_status speech_result_timing(const speech_result * result, speech_timing * timing);
++
+ /** The text a recognition found, "" when it heard none or was cancelled; NULL for a model of another task. */
+ SPEECH_API const char * speech_result_text(const speech_result * result);
+ 
+diff --git a/src/api/api.h b/src/api/api.h
+index 13aa14a..6a7a661 100644
+--- a/src/api/api.h
++++ b/src/api/api.h
+@@ -116,6 +116,8 @@ struct speech_result {
+     speech_stop stop = SPEECH_STOP_COMPLETE;
+     int64_t seed = -1;
+     uint64_t samples = 0;
++    /** Directly measured synthesis stage timings (see speech_result_timing); zeros unless reported. */
++    speech_timing timing{};
+     std::string text;
+     std::vector<TimedText> segments, tokens;
+     /** The speaker of each segment of a diarization, and of a recognition that set speakers. */
+diff --git a/src/api/request.cpp b/src/api/request.cpp
+index d7fc095..370757e 100644
+--- a/src/api/request.cpp
++++ b/src/api/request.cpp
+@@ -409,6 +409,7 @@ speech_status speech_synthesize(speech_request * request, speech_audio_callback
+         });
+         if (run.stopped()) result->stop = SPEECH_STOP_CANCELLED;
+         result->samples = run.samples();
++        if (run.timing_set) result->timing = run.timing;
+         const speech_status status = result->stop == SPEECH_STOP_CANCELLED ? SPEECH_CANCELLED : SPEECH_OK;
+         request->result = std::move(result);
+         return status;
+@@ -488,6 +489,12 @@ uint64_t speech_result_samples(const speech_result * result) {
+     return result ? result->samples : 0;
+ }
+ 
++speech_status speech_result_timing(const speech_result * result, speech_timing * timing) {
++    if (!result || !timing) return SPEECH_ERROR_INVALID_ARGUMENT;
++    *timing = result->timing;
++    return SPEECH_OK;
++}
++
+ const char * speech_result_text(const speech_result * result) {
+     return result && result->task == SPEECH_TASK_RECOGNITION ? result->text.c_str() : nullptr;
+ }
+diff --git a/src/engines/engine.h b/src/engines/engine.h
+index 7e0e435..1e1398e 100644
+--- a/src/engines/engine.h
++++ b/src/engines/engine.h
+@@ -165,6 +165,9 @@ public:
+     virtual bool progress(double done) = 0;
+     /** Whether the request is to stop. */
+     virtual bool stopped() = 0;
++    /** Directly measured stage timings an engine may fill during the run; `timing_set` says it did. */
++    speech_timing timing{};
++    bool timing_set = false;
+ };
+ 
+ /** A token or a segment of a recognition: its start and end in seconds from the start of the audio, and its text. */
+diff --git a/src/engines/irodori-tts-engine.cpp b/src/engines/irodori-tts-engine.cpp
+index b014a24..444c883 100644
+--- a/src/engines/irodori-tts-engine.cpp
++++ b/src/engines/irodori-tts-engine.cpp
+@@ -60,7 +60,12 @@ public:
+         r.tail->mean_threshold = (float) values.number(SPEECH_OPT_TAIL_MEAN_THRESHOLD);
+         r.progress = [&](double done) { return run.progress(done); };
+         r.stopped = [&] { return run.stopped(); };
+-        synth_.synthesize(r, voices_.at(values.string(SPEECH_OPT_VOICE)), [&](const float * samples, size_t n) { return run.audio(samples, n); });
++        irodori::Stats timing_stats;
++        synth_.synthesize(r, voices_.at(values.string(SPEECH_OPT_VOICE)),
++                          [&](const float * samples, size_t n) { return run.audio(samples, n); }, &timing_stats);
++        run.timing = {timing_stats.text, timing_stats.sampling, timing_stats.codec, timing_stats.first_audio,
++                      timing_stats.tokens, timing_stats.frames, (uint64_t) timing_stats.samples};
++        run.timing_set = true;
+         return SPEECH_STOP_COMPLETE;
+     }
+ 

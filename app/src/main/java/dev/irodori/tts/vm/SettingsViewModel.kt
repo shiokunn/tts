@@ -21,6 +21,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val packState: StateFlow<PackState> = packs.state
     val engineStatus: StateFlow<EngineStatus> = container.engines.status
 
+    /** Capabilities of the loaded speech.cpp model file; null until loaded. */
+    val speechCapabilities = container.engines.speechCapabilities
+
     fun setEngineMode(mode: EngineMode) = update { it.copy(engineMode = mode) }
 
     fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }

@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -100,6 +101,7 @@ fun SettingsScreen(
     val settings by vm.state.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
     val engine by vm.engineStatus.collectAsStateWithLifecycle()
+    val caps by vm.speechCapabilities.collectAsStateWithLifecycle()
 
     var seedDraft by remember(settings.randomSeed) {
         mutableStateOf(settings.seed.toString())
@@ -263,7 +265,12 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 Text(
-                                    text = "自動はモデル規定のステップ数を使います。大きいほど生成に時間がかかります",
+                                    text = buildString {
+                                        append("自動はモデル規定のステップ数を使います")
+                                        val def = caps?.defaultSteps ?: -1
+                                        if (def > 0) append("（このモデル: $def）")
+                                        append("。大きいほど生成に時間がかかります")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -346,39 +353,47 @@ fun SettingsScreen(
                                 )
                                 ParamSliderRow(
                                     title = "CFG: text",
-                                    subtitle = "本文の意味への追従度（0でオフ）",
+                                    subtitle = cfgSubtitle(caps?.takeIf { it.infoKnown }?.takesCfgText, "本文の意味への追従度（0でオフ）"),
                                     valueText = "%.1f".format(settings.cfgText),
                                     value = settings.cfgText,
                                     range = 0f..8f,
                                     steps = 15,
                                     onValueChange = vm::setCfgText,
+                                    enabled = caps?.takeIf { it.infoKnown }?.takesCfgText ?: true,
                                 )
                                 ParamSliderRow(
                                     title = "CFG: voice",
-                                    subtitle = "声の特徴への追従度（0でオフ）",
+                                    subtitle = cfgSubtitle(
+                                        caps?.takeIf { it.infoKnown }?.let { it.takesCfgSpeaker || it.takesCfgVoiceCaption },
+                                        "声の特徴への追従度（0でオフ）",
+                                    ),
                                     valueText = "%.1f".format(settings.cfgVoice),
                                     value = settings.cfgVoice,
                                     range = 0f..8f,
                                     steps = 15,
                                     onValueChange = vm::setCfgVoice,
+                                    enabled = caps?.takeIf { it.infoKnown }
+                                        ?.let { it.takesCfgSpeaker || it.takesCfgVoiceCaption } ?: true,
                                 )
                                 ParamSliderRow(
                                     title = "CFG: style",
-                                    subtitle = "話し方の指示への追従度（0でオフ）",
+                                    subtitle = cfgSubtitle(caps?.takeIf { it.infoKnown }?.takesCfgInstructions, "話し方の指示への追従度（0でオフ）"),
                                     valueText = "%.1f".format(settings.cfgStyle),
                                     value = settings.cfgStyle,
                                     range = 0f..8f,
                                     steps = 15,
                                     onValueChange = vm::setCfgStyle,
+                                    enabled = caps?.takeIf { it.infoKnown }?.takesCfgInstructions ?: true,
                                 )
                                 ParamSliderRow(
                                     title = "CFG: tag",
-                                    subtitle = "本文内タグへの追従度（0でオフ）",
+                                    subtitle = cfgSubtitle(caps?.takeIf { it.infoKnown }?.takesCfgTag, "本文内タグへの追従度（0でオフ）"),
                                     valueText = "%.1f".format(settings.cfgTag),
                                     value = settings.cfgTag,
                                     range = 0f..8f,
                                     steps = 15,
                                     onValueChange = vm::setCfgTag,
+                                    enabled = caps?.takeIf { it.infoKnown }?.takesCfgTag ?: true,
                                 )
                                 ParamSliderRow(
                                     title = "長さ倍率（duration scale）",
@@ -744,6 +759,10 @@ private fun PackHint(text: String) {
     )
 }
 
+/** Appends the model-support note to a CFG slider subtitle (null = unknown yet). */
+private fun cfgSubtitle(takes: Boolean?, base: String): String =
+    if (takes == false) "$base（このモデルでは無効）" else base
+
 @Composable
 private fun ParamSliderRow(
     title: String,
@@ -753,8 +772,12 @@ private fun ParamSliderRow(
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
     onValueChange: (Float) -> Unit,
+    enabled: Boolean = true,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(0.dp),
+        modifier = Modifier.then(if (enabled) Modifier else Modifier.alpha(0.38f)),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
                 Modifier.weight(1f),
@@ -781,7 +804,7 @@ private fun ParamSliderRow(
         }
         GlassSlider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = if (enabled) onValueChange else { _ -> },
             valueRange = range,
             steps = steps,
             valueLabel = valueText,

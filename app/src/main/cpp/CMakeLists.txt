@@ -41,6 +41,33 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
 endif()
 
 # speech.cpp is pinned as a submodule (including its ggml submodule).
+# Local patch (patches/speech-cpp-timing.patch): exposes speech.cpp's internal
+# per-request Stats (text/sampling/codec/first_audio stage timings) through a
+# public API, speech_result_timing(). Applied at configure time with git apply;
+# a reverse--check makes re-configure idempotent, and a clean submodule (CI)
+# always gets the forward apply. Deleting the patch + the block below fully
+# reverts to upstream behavior.
+find_program(IRODORI_GIT_EXECUTABLE NAMES git)
+if (IRODORI_GIT_EXECUTABLE)
+    set(IRODORI_SPEECH_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/speech-cpp-timing.patch)
+    execute_process(
+        COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
+                apply --reverse --check ${IRODORI_SPEECH_PATCH}
+        RESULT_VARIABLE IRODORI_PATCH_REVERSE_CHECK
+        OUTPUT_QUIET ERROR_QUIET)
+    if (NOT IRODORI_PATCH_REVERSE_CHECK EQUAL 0)
+        execute_process(
+            COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
+                    apply ${IRODORI_SPEECH_PATCH}
+            RESULT_VARIABLE IRODORI_PATCH_APPLY
+            OUTPUT_VARIABLE IRODORI_PATCH_LOG
+            ERROR_VARIABLE IRODORI_PATCH_LOG)
+        if (NOT IRODORI_PATCH_APPLY EQUAL 0)
+            message(FATAL_ERROR "failed to apply ${IRODORI_SPEECH_PATCH}: ${IRODORI_PATCH_LOG}")
+        endif()
+        message(STATUS "applied local speech.cpp timing patch")
+    endif()
+endif()
 add_subdirectory(speech.cpp EXCLUDE_FROM_ALL)
 
 add_library(irodori_speech SHARED

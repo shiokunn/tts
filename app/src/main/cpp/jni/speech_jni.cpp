@@ -51,6 +51,12 @@ struct ModelHandle {
     bool takes_duration_scale = false;
     bool takes_seed = false;
 
+    // Direct stage timings of the most recent synthesis (speech_result_timing),
+    // written by the synthesizing thread, read via nativeLastTiming.
+    std::mutex timing_mutex;
+    speech_timing last_timing{};
+    bool last_timing_valid = false;
+
     std::mutex voice_mutex;
     std::unordered_map<std::string, std::string> voices;
     int voice_serial = 0;
@@ -620,6 +626,15 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
     if (result != SPEECH_OK) {
         capture_status(result, "speech_synthesize");
     }
+    {
+        speech_timing timing{};
+        const speech_result * res = speech_request_result(request);
+        if (res && speech_result_timing(res, &timing) == SPEECH_OK) {
+            std::lock_guard<std::mutex> lock(model->timing_mutex);
+            model->last_timing = timing;
+            model->last_timing_valid = true;
+        }
+    }
     cleanup();
     return result;
     } catch (const std::exception & error) {
@@ -662,8 +677,28 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobjec
         text += " takesCfgText=" + std::string(model->takes_cfg_text ? "1" : "0");
         text += " takesCfgInstructions=" + std::string(model->takes_cfg_instructions ? "1" : "0");
         text += " takesCfgTag=" + std::string(model->takes_cfg_tag ? "1" : "0");
+        text += " takesCfgSpeaker=" + std::string(model->takes_cfg_speaker ? "1" : "0");
+        text += " takesCfgVoiceCaption=" + std::string(model->takes_cfg_voice_caption ? "1" : "0");
         text += " infoKnown=" + std::string(model->info_known ? "1" : "0");
         return env->NewStringUTF(text.c_str());
+    } catch (...) {
+        return env->NewStringUTF("");
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastTiming(JNIEnv * env, jobject, jlong value) {
+    try {
+        auto * model = handle(value);
+        if (!model) return env->NewStringUTF("");
+        std::lock_guard<std::mutex> lock(model->timing_mutex);
+        if (!model->last_timing_valid) return env->NewStringUTF("");
+        const speech_timing & t = model->last_timing;
+        char buf[256];
+        snprintf(buf, sizeof(buf), "text=%.6f sampling=%.6f codec=%.6f firstAudio=%.6f tokens=%lld frames=%lld samples=%llu",
+                 t.text_seconds, t.sampling_seconds, t.codec_seconds, t.first_audio_seconds,
+                 (long long) t.tokens, (long long) t.frames, (unsigned long long) t.samples);
+        return env->NewStringUTF(buf);
     } catch (...) {
         return env->NewStringUTF("");
     }
