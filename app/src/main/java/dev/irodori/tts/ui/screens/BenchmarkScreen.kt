@@ -189,6 +189,23 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     use53 = false,
                                     threads = threads,
                                     warmRepeats = 3,
+                                    batteryTempProvider = { batteryTempC() },
+                                )
+                            }
+                        },
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GlassButton(
+                        label = "stepsスイープ（0/4/8/12/18・17字）",
+                        onClick = {
+                            run("stepsSweep") {
+                                BenchmarkRunner.measureStepsSweep(
+                                    engine = container.engines.resolveNow(),
+                                    baseParams = container.settings.state.value.toGenerationParams(),
+                                    use53 = false,
+                                    threads = threads,
+                                    batteryTempProvider = { batteryTempC() },
                                 )
                             }
                         },
@@ -205,6 +222,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     use53 = true,
                                     threads = threads,
                                     warmRepeats = 1,
+                                    batteryTempProvider = { batteryTempC() },
                                 )
                             }
                         },

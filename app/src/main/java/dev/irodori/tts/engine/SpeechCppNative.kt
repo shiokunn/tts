@@ -42,6 +42,9 @@ object SpeechCppNative {
 
     external fun nativeSampleRate(handle: Long): Int
 
+    /** Model-kind facts from the file's own metadata, e.g. "arch=irodori-tts stepsDefault=4 takesCfgText=0". */
+    external fun nativeModelInfo(handle: Long): String
+
     external fun nativeLastStatus(): Int
 
     external fun nativeLastError(): String

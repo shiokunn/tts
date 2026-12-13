@@ -100,6 +100,13 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             engines.status.collect { status -> _ui.update { it.copy(engine = status) } }
         }
+        // Warm the model shortly after the generate screen appears so the
+        // first tap does not pay the load cost; cancelled if the screen goes
+        // away immediately.
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(600)
+            engines.preloadActive()
+        }
         // Generation is owned by the process-wide controller (see GenerationController)
         // so it survives this ViewModel; the screen only mirrors its state and reports
         // each terminal event (error/cancel) exactly once.

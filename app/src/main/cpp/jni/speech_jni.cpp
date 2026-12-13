@@ -35,6 +35,22 @@ struct ModelHandle {
 
     std::vector<std::string> voice_names;
 
+    // Model-kind facts queried from speech_model_info at load time, used to
+    // gate request options by what this specific model file actually takes
+    // (e.g. MeanFlow models take no CFG scales; their steps default is in the
+    // file). info_known=false falls back to the pre-gating behavior.
+    bool info_known = false;
+    std::string architecture;
+    int64_t default_steps = -1;
+    bool takes_steps = false;
+    bool takes_cfg_text = false;
+    bool takes_cfg_instructions = false;
+    bool takes_cfg_tag = false;
+    bool takes_cfg_speaker = false;
+    bool takes_cfg_voice_caption = false;
+    bool takes_duration_scale = false;
+    bool takes_seed = false;
+
     std::mutex voice_mutex;
     std::unordered_map<std::string, std::string> voices;
     int voice_serial = 0;
@@ -278,6 +294,12 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
 
     int sample_rate = 48000;
     std::vector<std::string> voice_names;
+    bool info_known = false;
+    std::string architecture;
+    int64_t default_steps = -1;
+    bool takes_steps = false, takes_cfg_text = false, takes_cfg_instructions = false;
+    bool takes_cfg_tag = false, takes_cfg_speaker = false, takes_cfg_voice_caption = false;
+    bool takes_duration_scale = false, takes_seed = false;
     speech_model_info * info = nullptr;
     if (speech_model_get_info(model, &info) == SPEECH_OK && info) {
         const int rate = speech_model_info_sample_rate(info);
@@ -287,6 +309,30 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
             const char * name = speech_model_info_voice_name(info, i);
             if (name && *name) voice_names.emplace_back(name);
         }
+        const char * arch = speech_model_info_architecture(info);
+        if (arch && *arch) architecture = arch;
+        auto takes = [&info](const char * option_name) {
+            speech_option option;
+            if (speech_option_from_name(option_name, &option) != SPEECH_OK) return false;
+            return speech_model_info_takes(info, option) == 1;
+        };
+        takes_steps = takes("steps");
+        takes_cfg_text = takes("cfg_scale_text");
+        takes_cfg_instructions = takes("cfg_scale_instructions");
+        takes_cfg_tag = takes("cfg_scale_tag");
+        takes_cfg_speaker = takes("cfg_scale_speaker");
+        takes_cfg_voice_caption = takes("cfg_scale_voice_caption");
+        takes_duration_scale = takes("duration_scale");
+        takes_seed = takes("seed");
+        speech_option steps_option;
+        if (speech_option_from_name("steps", &steps_option) == SPEECH_OK &&
+            speech_model_info_option_has_default(info, steps_option) == 1) {
+            int64_t value = -1;
+            if (speech_model_info_option_default_int(info, steps_option, &value) == SPEECH_OK) {
+                default_steps = value;
+            }
+        }
+        info_known = true;
         speech_model_info_free(info);
     }
     {
@@ -308,6 +354,17 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     handle->model = model;
     handle->sample_rate = sample_rate;
     handle->voice_names = std::move(voice_names);
+    handle->info_known = info_known;
+    handle->architecture = std::move(architecture);
+    handle->default_steps = default_steps;
+    handle->takes_steps = takes_steps;
+    handle->takes_cfg_text = takes_cfg_text;
+    handle->takes_cfg_instructions = takes_cfg_instructions;
+    handle->takes_cfg_tag = takes_cfg_tag;
+    handle->takes_cfg_speaker = takes_cfg_speaker;
+    handle->takes_cfg_voice_caption = takes_cfg_voice_caption;
+    handle->takes_duration_scale = takes_duration_scale;
+    handle->takes_seed = takes_seed;
     pending_model = nullptr;
     return static_cast<jlong>(reinterpret_cast<intptr_t>(handle));
     } catch (const std::exception & error) {
@@ -511,22 +568,42 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         !set_option_string(request, "instructions", native_instructions, "instructions")) {
         clear_error();
     }
-    if (!set_option_int(request, "steps", steps, "steps")) clear_error();
-    if (!set_option_float(request, "cfg_scale_text", cfg_text, "cfg_scale_text")) clear_error();
-    if (!set_option_float(request, "cfg_scale_instructions", cfg_style, "cfg_scale_instructions")) clear_error();
-    if (!set_option_float(request, "cfg_scale_tag", cfg_tag, "cfg_scale_tag")) clear_error();
-    if (!set_option_float(request, "duration_scale", duration_scale, "duration_scale")) clear_error();
-    if (!set_option_int(request, "seed", seed, "seed")) clear_error();
+    // Model-kind gating: only send options this model file takes. steps <= 0
+    // means "the model's own default" and is never sent. When model info was
+    // unavailable at load, fall back to sending (steps only when positive).
+    const bool known = model->info_known;
+    if (steps > 0 && (!known || model->takes_steps)) {
+        if (!set_option_int(request, "steps", steps, "steps")) clear_error();
+    }
+    if (!known || model->takes_cfg_text) {
+        if (!set_option_float(request, "cfg_scale_text", cfg_text, "cfg_scale_text")) clear_error();
+    }
+    if (!known || model->takes_cfg_instructions) {
+        if (!set_option_float(request, "cfg_scale_instructions", cfg_style, "cfg_scale_instructions")) clear_error();
+    }
+    if (!known || model->takes_cfg_tag) {
+        if (!set_option_float(request, "cfg_scale_tag", cfg_tag, "cfg_scale_tag")) clear_error();
+    }
+    if (!known || model->takes_duration_scale) {
+        if (!set_option_float(request, "duration_scale", duration_scale, "duration_scale")) clear_error();
+    }
+    if (!known || model->takes_seed) {
+        if (!set_option_int(request, "seed", seed, "seed")) clear_error();
+    }
     // speech.cpp rejects cfg_scale_speaker when the request has no reference voice, and
     // cfg_scale_voice_caption only applies to a caption. Send exactly the guidance that
     // the active conditioning path uses.
     if (!native_reference.empty()) {
-        if (!set_option_float(request, "cfg_scale_speaker", cfg_voice, "cfg_scale_speaker")) {
-            clear_error();
+        if (!known || model->takes_cfg_speaker) {
+            if (!set_option_float(request, "cfg_scale_speaker", cfg_voice, "cfg_scale_speaker")) {
+                clear_error();
+            }
         }
     } else if (!native_voice_caption.empty()) {
-        if (!set_option_float(request, "cfg_scale_voice_caption", cfg_voice, "cfg_scale_voice_caption")) {
-            clear_error();
+        if (!known || model->takes_cfg_voice_caption) {
+            if (!set_option_float(request, "cfg_scale_voice_caption", cfg_voice, "cfg_scale_voice_caption")) {
+                clear_error();
+            }
         }
     }
     status = speech_request_set_progress(request, progress_callback, &sink);
@@ -571,6 +648,24 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSampleRate(JNIEnv *, jobject, 
         return model ? model->sample_rate : 0;
     } catch (...) {
         return 0;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobject, jlong value) {
+    try {
+        auto * model = handle(value);
+        if (!model) return env->NewStringUTF("");
+        std::string text = "arch=" + model->architecture;
+        text += " stepsDefault=" + std::to_string(model->default_steps);
+        text += " takesSteps=" + std::string(model->takes_steps ? "1" : "0");
+        text += " takesCfgText=" + std::string(model->takes_cfg_text ? "1" : "0");
+        text += " takesCfgInstructions=" + std::string(model->takes_cfg_instructions ? "1" : "0");
+        text += " takesCfgTag=" + std::string(model->takes_cfg_tag ? "1" : "0");
+        text += " infoKnown=" + std::string(model->info_known ? "1" : "0");
+        return env->NewStringUTF(text.c_str());
+    } catch (...) {
+        return env->NewStringUTF("");
     }
 }
 

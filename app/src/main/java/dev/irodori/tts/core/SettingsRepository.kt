@@ -40,7 +40,13 @@ enum class EngineMode {
  * speech.cpp's steps/CFG/duration/seed request options.
  */
 data class AppSettings(
-    val steps: Int = 12,
+    /**
+     * Diffusion steps. 0 = use the model file's own default (4 for MeanFlow
+     * Irodori v5, 40 for RF models); the engine must not force a value then.
+     * Fresh installs and parameter reset use the model default; installs
+     * carrying the old default 12 are migrated once (see initialSteps).
+     */
+    val steps: Int = 0,
     val cfgText: Float = 3.0f,
     val cfgVoice: Float = 3.0f,
     val cfgStyle: Float = 5.0f,
@@ -72,8 +78,26 @@ class SettingsRepository(context: Context) {
     private val _state = MutableStateFlow(load())
     val state: StateFlow<AppSettings> = _state.asStateFlow()
 
+    /**
+     * One-time migration of the pre-auto default: installs that never touched
+     * the steps setting carry the old default 12. Those move to 0 (model
+     * default) exactly once; anyone who explicitly re-sets 12 afterwards
+     * keeps it (the marker is written either way). Reversible in the UI.
+     */
+    private fun initialSteps(): Int {
+        val stored = prefs.getInt(KEY_STEPS, 0)
+        if (!prefs.contains(KEY_STEPS_MIGRATED) && stored == 12) {
+            prefs.edit().putInt(KEY_STEPS, 0).putBoolean(KEY_STEPS_MIGRATED, true).apply()
+            return 0
+        }
+        if (!prefs.contains(KEY_STEPS_MIGRATED)) {
+            prefs.edit().putBoolean(KEY_STEPS_MIGRATED, true).apply()
+        }
+        return stored
+    }
+
     private fun load(): AppSettings = AppSettings(
-        steps = prefs.getInt(KEY_STEPS, 12),
+        steps = initialSteps(),
         cfgText = prefs.getFloat(KEY_CFG_TEXT, 3.0f),
         cfgVoice = prefs.getFloat(KEY_CFG_VOICE, 3.0f),
         cfgStyle = prefs.getFloat(KEY_CFG_STYLE, 5.0f),
@@ -119,6 +143,7 @@ class SettingsRepository(context: Context) {
 
     private companion object {
         const val KEY_STEPS = "steps"
+        const val KEY_STEPS_MIGRATED = "steps_auto_migrated"
         const val KEY_CFG_TEXT = "cfg_text"
         const val KEY_CFG_VOICE = "cfg_voice"
         const val KEY_CFG_STYLE = "cfg_style"

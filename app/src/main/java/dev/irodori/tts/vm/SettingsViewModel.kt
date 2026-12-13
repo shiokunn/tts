@@ -25,7 +25,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }
 
-    fun setSteps(value: Int) = update { it.copy(steps = value.coerceIn(4, 40)) }
+    /** 0 = model default (see [AppSettings.steps]); 4..40 = explicit override. */
+    fun setSteps(value: Int) = update { it.copy(steps = value.coerceIn(0, 40)) }
 
     fun setCfgText(value: Float) = update { it.copy(cfgText = value.coerceIn(0f, 8f)) }
 
@@ -47,7 +48,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetParameters() = update {
         it.copy(
-            steps = 12,
+            steps = 0,
             cfgText = 3.0f,
             cfgVoice = 3.0f,
             cfgStyle = 5.0f,

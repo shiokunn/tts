@@ -104,6 +104,18 @@ class EngineProvider(
     /** Suspend for future async engine loading; a drop-in point for engine warm-up. */
     suspend fun resolve(): TtsEngine = resolveNow()
 
+    /**
+     * Loads the currently selected engine's model in the background (no audio
+     * is generated) so the first synthesis does not pay the load cost. Safe to
+     * call repeatedly; failures are ignored because synthesis will surface
+     * them through the normal path.
+     */
+    fun preloadActive() {
+        val engine = resolveNow()
+        if (engine.isStub) return
+        scope.launch { runCatching { engine.preload() } }
+    }
+
     /** Routes cancellation to the engine that may currently be inside a blocking native call. */
     fun cancelActive() {
         speech.cancel()

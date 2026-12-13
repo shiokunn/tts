@@ -46,6 +46,12 @@ class ZonosEngine(
     override suspend fun isReady(): Boolean =
         ZonosNative.available && modelFiles() != null
 
+    override suspend fun preload() {
+        if (!ZonosNative.available) return
+        if (modelFiles() == null) return
+        runCatching { ensureLoaded { _, _ -> } }
+    }
+
     override suspend fun synthesize(
         request: SynthesisRequest,
         onProgress: (progress: Float, stage: String) -> Unit,

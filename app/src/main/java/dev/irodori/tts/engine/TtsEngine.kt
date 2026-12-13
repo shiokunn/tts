@@ -1,6 +1,5 @@
 package dev.irodori.tts.engine
 
-import dev.irodori.tts.BuildConfig
 import java.io.File
 
 /** Sampling parameters shared by the stub and speech.cpp. */
@@ -20,22 +19,16 @@ data class GenerationParams(
  * On-device measurements (MT6897: 4xA510 cap221 + 4xA715 cap996/1024) found
  * 4 threads fastest for every engine and flavor, with auto (= 8, all cores
  * including the little cluster) slowest — e.g. Performance Irodori 17-char
- * warm median 65,094ms (auto) vs 44,342ms (t=4). The performance flavor
- * therefore defaults to 4; the standard flavor keeps the previous auto
- * behavior unchanged as the compatibility baseline. A benchmark override
- * always wins when present.
+ * warm median 65,094ms (auto) vs 44,342ms (t=4). t=4 was fastest for every
+ * engine and flavor measured, so both flavors now default to 4; the previous
+ * standard-flavor auto (=8) baseline is retired. A benchmark override always
+ * wins when present.
  */
 internal fun engineLoadThreads(benchOverride: Int?): Int =
-    benchOverride?.coerceIn(1, 16)
-        ?: if (BuildConfig.FLAVOR == "performance") {
-            4
-        } else {
-            Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
-        }
+    benchOverride?.coerceIn(1, 16) ?: 4
 
-/** LLM variant of [engineLoadThreads]: 0 keeps the JNI-side auto choice. */
-internal fun llmLoadThreads(): Int =
-    if (BuildConfig.FLAVOR == "performance") 4 else 0
+/** LLM variant of [engineLoadThreads]. */
+internal fun llmLoadThreads(): Int = 4
 
 data class SynthesisRequest(
     val text: String,
@@ -71,6 +64,14 @@ interface TtsEngine {
     val isStub: Boolean
 
     suspend fun isReady(): Boolean
+
+    /**
+     * Warms the engine (loads the model) ahead of the first synthesis so the
+     * load cost does not land on the first generate tap. No-op by default and
+     * for stub engines; must be safe to call repeatedly and concurrently with
+     * nothing else running.
+     */
+    suspend fun preload() = Unit
 
     /**
      * Produces a 48 kHz mono WAV (the real engine) or a device-generated WAV (the stub).

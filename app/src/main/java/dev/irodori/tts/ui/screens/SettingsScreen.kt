@@ -104,10 +104,14 @@ fun SettingsScreen(
     var seedDraft by remember(settings.randomSeed) {
         mutableStateOf(settings.seed.toString())
     }
-    var stepsDraft by remember { mutableStateOf(settings.steps.toString()) }
+    var stepsDraft by remember {
+        mutableStateOf(if (settings.steps == 0) "" else settings.steps.toString())
+    }
     var stepsFocused by remember { mutableStateOf(false) }
     LaunchedEffect(settings.steps) {
-        if (!stepsFocused) stepsDraft = settings.steps.toString()
+        if (!stepsFocused) {
+            stepsDraft = if (settings.steps == 0) "" else settings.steps.toString()
+        }
     }
     var expandedSection by rememberSaveable { mutableStateOf(SettingsSection.Model) }
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -236,7 +240,7 @@ fun SettingsScreen(
                 SettingsAccordionSection(
                     icon = Icons.Rounded.Tune,
                     title = "生成パラメータ",
-                    summary = "Steps ${settings.steps}",
+                    summary = if (settings.steps == 0) "Steps 自動（モデル規定）" else "Steps ${settings.steps}",
                     expanded = expandedSection == SettingsSection.Parameters,
                     onToggle = { selectSection(SettingsSection.Parameters) },
                 ) {
@@ -259,7 +263,7 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 Text(
-                                    text = "大きいほど丁寧で、生成に時間がかかります",
+                                    text = "自動はモデル規定のステップ数を使います。大きいほど生成に時間がかかります",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -276,21 +280,33 @@ fun SettingsScreen(
                                 onFocusChanged = { focused ->
                                     stepsFocused = focused
                                     if (!focused) {
-                                        val clamped = stepsDraft.toIntOrNull()
-                                            ?.coerceIn(4, 40) ?: settings.steps
-                                        vm.setSteps(clamped)
-                                        stepsDraft = clamped.toString()
+                                        if (stepsDraft.isBlank()) {
+                                            vm.setSteps(0)
+                                        } else {
+                                            val clamped = stepsDraft.toIntOrNull()
+                                                ?.coerceIn(4, 40) ?: settings.steps
+                                            vm.setSteps(clamped)
+                                            stepsDraft = clamped.toString()
+                                        }
                                     }
                                 },
                             )
                         }
                         GlassSlider(
-                            value = settings.steps.toFloat(),
+                            value = settings.steps.coerceAtLeast(4).toFloat(),
                             onValueChange = { vm.setSteps(it.roundToInt()) },
                             valueRange = 4f..40f,
                             steps = 35,
-                            valueLabel = "${settings.steps}",
+                            valueLabel = if (settings.steps == 0) "自動" else "${settings.steps}",
                         )
+                        if (settings.steps != 0) {
+                            TextButton(
+                                onClick = {
+                                    vm.setSteps(0)
+                                    stepsDraft = ""
+                                },
+                            ) { Text("モデル規定（自動）に戻す") }
+                        }
                     }
 
                     // Details: collapsed by default, expanded inside this section only.
@@ -323,6 +339,11 @@ fun SettingsScreen(
                         }
                         AnimatedVisibility(visible = detailsExpanded) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "CFGはRF系モデル専用です。MeanFlowモデル（v5）ではモデル規定が使われ、ここでの値は送信されません。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 ParamSliderRow(
                                     title = "CFG: text",
                                     subtitle = "本文の意味への追従度（0でオフ）",

@@ -5,7 +5,6 @@ import android.os.Build
 import dev.irodori.tts.core.ModelPackManager
 import dev.irodori.tts.core.PackState
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,6 +21,59 @@ import kotlinx.coroutines.withContext
  * converted to a temporary WAV for speech_voice_add(), while generated audio arrives as
  * float chunks from the C callback and is written as 16-bit mono WAV here.
  */
+/**
+ * Per-stage wall-clock breakdown of the last synthesis, for benchmarks and
+ * the result card. All values are milliseconds except [segmentMs] (per
+ * native segment call, including retries) and [firstAudioMs] (synthesis
+ * start -> first audio chunk of the first segment, -1 when unknown).
+ */
+data class SynthTimings(
+    val loadMs: Long = 0,
+    val refPrepMs: Long = 0,
+    val firstAudioMs: Long = -1,
+    val segmentMs: List<Long> = emptyList(),
+    val totalMs: Long = 0,
+    /**
+     * Estimated stage split derived from sampler progress-callback timing
+     * (speech.cpp's internal Stats are not exposed through the public API):
+     * prepare = segment start -> first progress event (text/caption/style
+     * encode + duration prediction), sampler = first progress -> progress
+     * 1.0 (DiT steps), codec = progress 1.0 -> segment end (codec decode
+     * incl. tail handling). Aggregated over all segments of the synthesis.
+     */
+    val prepareMs: Long = 0,
+    val samplerMs: Long = 0,
+    val codecMs: Long = 0,
+    /** Per-step durations (progress-event intervals) of the first segment only. */
+    val stepMsFirstSeg: List<Long> = emptyList(),
+) {
+    /** Native synthesis time excluding model load and reference preparation. */
+    val synthMs: Long get() = segmentMs.sum()
+
+    fun summary(audioMs: Long): String {
+        val rtf = if (audioMs > 0) "%.2f".format(synthMs.toDouble() / audioMs) else "?"
+        val first = if (firstAudioMs >= 0) "${firstAudioMs}ms" else "?"
+        val steps = if (stepMsFirstSeg.isNotEmpty()) {
+            " steps1st=[${stepMsFirstSeg.joinToString(",")}]"
+        } else {
+            ""
+        }
+        return "load=${loadMs}ms ref=${refPrepMs}ms firstAudio=$first " +
+            "prep=$prepareMs sampler=$samplerMs codec=$codecMs$steps " +
+            "segs=${segmentMs.joinToString("+")}ms synth=$synthMs" +
+            "ms total=${totalMs}ms rtf(synth)=$rtf"
+    }
+}
+
+/** Mutable per-segment timing collector fed by the audio/progress callbacks. */
+private class SegBox {
+    var startNanos: Long = 0
+    var firstProgressAt: Long = -1
+    var progressDoneAt: Long = -1
+    var firstAudioAt: Long = -1
+    val progressTimes = mutableListOf<Long>()
+}
+
 class SpeechCppIrodoriEngine(
     private val context: Context,
     private val packs: ModelPackManager,
@@ -43,6 +95,22 @@ class SpeechCppIrodoriEngine(
     @Volatile
     private var handle: Long = 0L
 
+    /** Breakdown of the most recent synthesis; read by BenchmarkRunner and the result notes. */
+    @Volatile
+    var lastTimings: SynthTimings = SynthTimings()
+        private set
+
+    /** Model-kind facts reported by the native library for the loaded file ("" before load). */
+    @Volatile
+    var modelInfo: String = ""
+        private set
+
+    override suspend fun preload() {
+        if (!SpeechCppNative.available) return
+        if (modelFile() == null) return
+        runCatching { ensureLoaded { _, _ -> } }
+    }
+
     override suspend fun isReady(): Boolean =
         SpeechCppNative.available && modelFile()?.let { it.isFile && it.length() > 1024L } == true
 
@@ -55,11 +123,23 @@ class SpeechCppIrodoriEngine(
             "speech.cpp ネイティブライブラリを読み込めません: ${SpeechCppNative.loadFailure.orEmpty()}"
         }
         require(request.text.isNotBlank()) { "テキストを入力してください" }
+        val totalStart = System.nanoTime()
+        val wasLoaded = synchronized(this) { handle } != 0L
+        val loadStart = System.nanoTime()
         val modelHandle = ensureLoaded(onProgress)
+        val loadMs = if (wasLoaded) 0 else (System.nanoTime() - loadStart) / 1_000_000
         val sampleRate = SpeechCppNative.nativeSampleRate(modelHandle).let { if (it > 0) it else 48_000 }
 
         onProgress(0.08f, "参照音声を準備しています")
+        val refStart = System.nanoTime()
         val referenceWav = request.referenceAudio?.let { prepareReference(it) }
+        val refPrepMs = (System.nanoTime() - refStart) / 1_000_000
+        val segmentMs = mutableListOf<Long>()
+        var firstAudioMs = -1L
+        var aggPrepareMs = 0L
+        var aggSamplerMs = 0L
+        var aggCodecMs = 0L
+        var stepMsFirstSeg: List<Long> = emptyList()
         val output = File(generatedDir, "irodori_${System.currentTimeMillis()}.wav")
         val writer = MonoWavWriter(output, sampleRate)
         // speech.cpp rejects a single request whose predicted speech exceeds 60 s,
@@ -72,6 +152,8 @@ class SpeechCppIrodoriEngine(
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("speech.cpp の生成をキャンセルしました")
                 }
+                val segStart = System.nanoTime()
+                val box = SegBox().apply { startNanos = segStart }
                 synthesizeSegment(
                     modelHandle = modelHandle,
                     segment = segment,
@@ -83,22 +165,57 @@ class SpeechCppIrodoriEngine(
                     span = 1f,
                     totalSegments = segments.size,
                     onProgress = onProgress,
+                    onFirstAudio = { at ->
+                        if (firstAudioMs < 0) {
+                            firstAudioMs = (at - segStart) / 1_000_000
+                        }
+                    },
+                    box = box,
                 )
+                val segEnd = System.nanoTime()
+                segmentMs += (segEnd - segStart) / 1_000_000
+                if (box.firstProgressAt > 0) {
+                    aggPrepareMs += (box.firstProgressAt - segStart) / 1_000_000
+                }
+                if (box.firstProgressAt > 0 && box.progressDoneAt > 0) {
+                    aggSamplerMs += (box.progressDoneAt - box.firstProgressAt) / 1_000_000
+                    aggCodecMs += (segEnd - box.progressDoneAt) / 1_000_000
+                }
+                if (index == 0 && box.progressTimes.size > 1) {
+                    stepMsFirstSeg = box.progressTimes.zipWithNext { a, b ->
+                        (b - a) / 1_000_000
+                    }
+                }
                 if (index < segments.lastIndex) {
                     writer.write(FloatArray(sampleRate * 80 / 1000))
                 }
             }
             val frames = writer.finish()
             check(frames > 0) { "speech.cpp が音声を返しませんでした" }
+            val durationMs = frames * 1000L / sampleRate
+            val timings = SynthTimings(
+                loadMs = loadMs,
+                refPrepMs = refPrepMs,
+                firstAudioMs = firstAudioMs,
+                segmentMs = segmentMs.toList(),
+                totalMs = (System.nanoTime() - totalStart) / 1_000_000,
+                prepareMs = aggPrepareMs,
+                samplerMs = aggSamplerMs,
+                codecMs = aggCodecMs,
+                stepMsFirstSeg = stepMsFirstSeg,
+            )
+            lastTimings = timings
             onProgress(1f, "完了")
             SynthesisResult(
                 file = output,
                 sampleRate = sampleRate,
-                durationMs = frames * 1000L / sampleRate,
+                durationMs = durationMs,
                 engineLabel = label,
                 isStub = false,
                 notes = buildList {
                     add("speech.cpp / CPU (${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"})")
+                    add(timings.summary(durationMs))
+                    if (modelInfo.isNotBlank()) add("model: $modelInfo")
                     if (segments.size > 1) add("長い文章のため${segments.size}つに分割して生成")
                     runCatching { SpeechCppNative.nativeVersion() }.getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -126,6 +243,7 @@ class SpeechCppIrodoriEngine(
     override fun close() {
         val current = handle
         handle = 0L
+        modelInfo = ""
         if (current != 0L) {
             runCatching { SpeechCppNative.nativeUnloadModel(current) }
         }
@@ -148,14 +266,29 @@ class SpeechCppIrodoriEngine(
         span: Float,
         totalSegments: Int,
         onProgress: (Float, String) -> Unit,
+        onFirstAudio: (atNanos: Long) -> Unit = {},
+        box: SegBox? = null,
     ) {
         val chunks = mutableListOf<FloatArray>()
+        var firstAudioSent = false
         val callback = object : SpeechCppNative.Callback {
             override fun onAudio(samples: FloatArray) {
+                val now = System.nanoTime()
+                if (!firstAudioSent) {
+                    firstAudioSent = true
+                    if (box != null && box.firstAudioAt < 0) box.firstAudioAt = now
+                    onFirstAudio(now)
+                }
                 chunks += samples
             }
 
             override fun onProgress(done: Double) {
+                if (box != null) {
+                    val now = System.nanoTime()
+                    if (box.firstProgressAt < 0) box.firstProgressAt = now
+                    box.progressTimes += now
+                    if (done >= 1.0 && box.progressDoneAt < 0) box.progressDoneAt = now
+                }
                 val fraction = (baseIndex + done.coerceIn(0.0, 1.0).toFloat() * span) /
                     totalSegments.coerceAtLeast(1)
                 val value = (0.12f + fraction * 0.82f).coerceIn(0f, 0.99f)
@@ -168,7 +301,8 @@ class SpeechCppIrodoriEngine(
             voiceCaption = request.voiceCaption,
             instructions = request.styleCaption,
             referenceWav = referenceWav,
-            steps = request.params.steps.coerceAtLeast(1),
+            // 0 = model-file default; JNI does not send the option then.
+            steps = request.params.steps.coerceAtLeast(0),
             cfgText = request.params.cfgText,
             cfgVoice = request.params.cfgVoice,
             cfgStyle = request.params.cfgStyle,
@@ -210,6 +344,8 @@ class SpeechCppIrodoriEngine(
                             span = halfSpan,
                             totalSegments = totalSegments,
                             onProgress = onProgress,
+                            onFirstAudio = onFirstAudio,
+                            box = box,
                         )
                         if (halfIndex < halves.lastIndex) {
                             writer.write(FloatArray(sampleRate * 80 / 1000))
@@ -248,6 +384,8 @@ class SpeechCppIrodoriEngine(
                 }
                 value
             }
+            modelInfo = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
+                .getOrDefault("")
             val installed = synchronized(this) {
                 if (handle != 0L) {
                     false
@@ -267,10 +405,17 @@ class SpeechCppIrodoriEngine(
 
     private fun modelFile(): File? = (packs.state.value as? PackState.Ready)?.modelFile
 
+    /**
+     * Reference cache keyed by (absolute path, modified time, size) — the
+     * CoreML runtime's scheme. Replacing a file at the same path changes the
+     * mtime/size and misses the cache; a re-export with identical mtime+size
+     * is the accepted risk instead of re-hashing the whole file per synthesis.
+     */
     private fun prepareReference(file: File): File {
         require(file.isFile) { "参照音声が見つかりません" }
-        val hash = sha256(file)
-        val out = File(cacheDir, "ref_$hash.wav")
+        val key = file.absolutePath.hashCode().toUInt().toString(16) +
+            "_" + file.lastModified() + "_" + file.length()
+        val out = File(cacheDir, "refcache_$key.wav")
         if (out.isFile && out.length() > 44) return out
         val decoded = AudioPcm.decode(file)
         require(decoded.samples.isNotEmpty()) { "参照音声をPCMに変換できませんでした" }
@@ -283,18 +428,5 @@ class SpeechCppIrodoriEngine(
             throw t
         }
         return out
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(256 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 }
