@@ -84,6 +84,24 @@ jobs:
       - name: Build release APKs (standard + performance, debug-signed, directly installable)
         run: ./gradlew assembleStandardRelease assemblePerformanceRelease --stacktrace
 
+      - name: ggml profile host test
+        run: |
+          set -euo pipefail
+          GGML_DIR=app/src/main/cpp/speech.cpp/ggml
+          PATCH="$PWD/app/src/main/cpp/patches/ggml-profile.patch"
+          if git -C "$GGML_DIR" apply --reverse --check "$PATCH" 2>/dev/null; then
+            echo "ggml-profile patch already applied by gradle configure"
+          elif git -C "$GGML_DIR" apply "$PATCH"; then
+            echo "applied ggml-profile patch for host test"
+          else
+            echo "ggml-profile patch neither applied nor applicable" >&2
+            exit 1
+          fi
+          cmake -S "$GGML_DIR" -B "$RUNNER_TEMP/ggml-build" -DCMAKE_BUILD_TYPE=Release -DGGML_CPU=ON -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/ggml-build" -j"$(nproc)" --target ggml ggml-cpu ggml-base
+          c++ -std=c++17 -Wall -Wextra -I "$GGML_DIR/include" app/src/test/native/ggml_profile_test.cpp -L "$RUNNER_TEMP/ggml-build/src" -lggml -lggml-cpu -lggml-base -lm -lpthread -o "$RUNNER_TEMP/ggml_profile_test"
+          "$RUNNER_TEMP/ggml_profile_test"
+
       - name: Verify arm64 speech.cpp library in APKs
         run: |
           set -euo pipefail

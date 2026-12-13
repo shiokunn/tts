@@ -56,6 +56,10 @@ jstring to_java(JNIEnv * env, const std::string & value) {
     return env->NewStringUTF(value.c_str());
 }
 
+// Logits of the last prompt token from the most recent prompt decode,
+// kept for offline KV-reuse equivalence checks (benchmark only).
+std::vector<float> g_last_prompt_logits;
+
 // Experiment (default OFF): KV prefix cache for reuse across chats on the
 // same loaded context. Stores the previous call's prompt tokens; a follow-up
 // call whose prompt shares a prefix only re-decodes the suffix.
@@ -65,6 +69,7 @@ bool g_prev_prompt_valid = false;
 void free_loaded_locked() {
     g_prev_prompt_tokens.clear();
     g_prev_prompt_valid = false;
+    g_last_prompt_logits.clear();
     g_templates.reset();
     if (g_ctx) {
         llama_free(g_ctx);
@@ -176,6 +181,17 @@ Java_dev_irodori_tts_engine_LlmNative_nativeUnload(JNIEnv *, jobject) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_irodori_tts_engine_LlmNative_nativeIsLoaded(JNIEnv *, jobject) {
     return g_model != nullptr ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_dev_irodori_tts_engine_LlmNative_nativeLastPromptLogits(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(g_last_prompt_logits.size()));
+    if (out && !g_last_prompt_logits.empty()) {
+        env->SetFloatArrayRegion(out, 0, static_cast<jsize>(g_last_prompt_logits.size()),
+                                 g_last_prompt_logits.data());
+    }
+    return out;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -292,6 +308,12 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
             }
             g_prev_prompt_tokens = tokens;
             g_prev_prompt_valid = true;
+            if (const float * logits = llama_get_logits_ith(g_ctx, -1)) {
+                const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+                g_last_prompt_logits.assign(logits, logits + n_vocab);
+            } else {
+                g_last_prompt_logits.clear();
+            }
         }
 
         sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());

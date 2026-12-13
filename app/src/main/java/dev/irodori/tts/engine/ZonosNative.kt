@@ -32,6 +32,14 @@ object ZonosNative {
         callback: Callback,
     ): Int
 
+    /** EXPERIMENT (default OFF): split generate/decode phases; cancel point between them. */
+    external fun nativeSynthesizeSplit(
+        handle: Long,
+        text: String,
+        seed: Long,
+        callback: Callback,
+    ): Int
+
     external fun nativeSampleRate(handle: Long): Int
 
     external fun nativeLastStatus(): Int

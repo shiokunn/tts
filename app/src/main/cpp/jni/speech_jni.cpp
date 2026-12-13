@@ -819,7 +819,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
         const uint64_t d_graphs = cur.graphs - prev.graphs;
         const uint64_t d_nodes = cur.nodes - prev.nodes;
         const uint64_t d_wall = cur.graph_wall_ns - prev.graph_wall_ns;
-        struct OpDelta { const char * name; uint64_t wall, thread, calls, fused; int src0, dst; int64_t ne[4]; };
+        struct OpDelta { const char * name; uint64_t wall, thread, calls, fused; int src0, dst; int64_t ne[4]; int op_index; };
         std::vector<OpDelta> ops;
         uint64_t sum_wall = 0;
         for (int i = 0; i < GGML_OP_COUNT; i++) {
@@ -830,7 +830,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
             OpDelta d{ggml_op_name((ggml_op) i), wall,
                       cur.ops[i].thread_ns - prev.ops[i].thread_ns, calls,
                       cur.ops[i].fused - prev.ops[i].fused,
-                      (int) cur.ops[i].src0_type, (int) cur.ops[i].dst_type, {}};
+                      (int) cur.ops[i].src0_type, (int) cur.ops[i].dst_type, {}, i};
             for (int j = 0; j < 4; j++) d.ne[j] = cur.ops[i].ne[j];
             ops.push_back(d);
         }
@@ -841,6 +841,9 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
         const uint64_t d_plan = cur.plan_ns - prev.plan_ns;
         std::string text = "graphs=" + std::to_string(d_graphs) + " nodes=" + std::to_string(d_nodes) +
                            " graphWallNs=" + std::to_string(d_wall) + " planNs=" + std::to_string(d_plan) +
+                           " allocCalls=" + std::to_string(cur.alloc_calls - prev.alloc_calls) +
+                           " allocBytes=" + std::to_string(cur.alloc_bytes - prev.alloc_bytes) +
+                           " steps=" + std::to_string(cur.steps - prev.steps) +
                            " barrierEstNs=" + std::to_string(barrier_est) +
                            " unit=ns res=1us";
         for (int ph = 0; ph < 4; ph++) {
@@ -862,6 +865,17 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
                      d.dst >= 0 ? ggml_type_name((ggml_type) d.dst) : "-",
                      (long long) d.ne[0], (long long) d.ne[1], (long long) d.ne[2], (long long) d.ne[3]);
             text += buf;
+            for (int k = 0; k < 4; k++) {
+                const uint64_t tcalls = cur.ops[d.op_index].type_calls[k] - prev.ops[d.op_index].type_calls[k];
+                if (tcalls == 0) continue;
+                const uint64_t twall = cur.ops[d.op_index].type_wall_ns[k] - prev.ops[d.op_index].type_wall_ns[k];
+                const int32_t key = cur.ops[d.op_index].type_keys[k];
+                char tbuf[128];
+                snprintf(tbuf, sizeof(tbuf), " [%s c=%llu w=%llu]",
+                         key >= 0 ? ggml_type_name((ggml_type) key) : "-",
+                         (unsigned long long) tcalls, (unsigned long long) twall);
+                text += tbuf;
+            }
         }
         return env->NewStringUTF(text.c_str());
     } catch (...) {

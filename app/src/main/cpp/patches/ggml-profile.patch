@@ -1,8 +1,22 @@
+diff --git a/include/ggml-alloc.h b/include/ggml-alloc.h
+index 81cce2e..24998c5 100644
+--- a/include/ggml-alloc.h
++++ b/include/ggml-alloc.h
+@@ -80,6 +80,9 @@ GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_i
+ GGML_API size_t                       ggml_backend_alloc_ctx_tensors_from_buft_size(struct ggml_context * ctx, ggml_backend_buffer_type_t buft);
+ // returns NULL on failure or if all tensors in ctx are already allocated or zero-sized
+ GGML_API struct ggml_backend_buffer * ggml_backend_alloc_ctx_tensors_from_buft(struct ggml_context * ctx, ggml_backend_buffer_type_t buft);
++
++// Local patch: profiling sink implemented in ggml-cpu.c (no-op cost when disabled).
++GGML_API void ggml_profile_alloc_add(uint64_t calls, uint64_t bytes);
+ GGML_API struct ggml_backend_buffer * ggml_backend_alloc_ctx_tensors(struct ggml_context * ctx, ggml_backend_t backend);
+ 
+ #ifdef  __cplusplus
 diff --git a/include/ggml-cpu.h b/include/ggml-cpu.h
-index dc6453c..57dbb78 100644
+index dc6453c..c71665a 100644
 --- a/include/ggml-cpu.h
 +++ b/include/ggml-cpu.h
-@@ -140,6 +140,48 @@ extern "C" {
+@@ -140,6 +140,58 @@ extern "C" {
  
      GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cpu_reg(void);
  
@@ -21,6 +35,10 @@ index dc6453c..57dbb78 100644
 +        int32_t  src0_type;
 +        int32_t  dst_type;
 +        int64_t  ne[4];
++        // Top src0 tensor types (ggml_type, -1 = empty) by calls, keyed mini-table.
++        int32_t  type_keys[4];
++        uint64_t type_calls[4];
++        uint64_t type_wall_ns[4];
 +    } ggml_profile_op_snapshot;
 +
 +    typedef struct ggml_profile_phase_snapshot {
@@ -34,6 +52,9 @@ index dc6453c..57dbb78 100644
 +        uint64_t nodes;
 +        uint64_t graph_wall_ns;
 +        uint64_t plan_ns; // ggml_graph_plan time on the with_ctx path (partial coverage)
++        uint64_t alloc_calls;
++        uint64_t alloc_bytes;
++        uint64_t steps; // explicit ggml_profile_note_step() calls (e.g. per DiT step)
 +        struct ggml_profile_phase_snapshot phases[4];
 +        struct ggml_profile_op_snapshot ops[GGML_OP_COUNT];
 +    } ggml_profile_snapshot;
@@ -44,6 +65,9 @@ index dc6453c..57dbb78 100644
 +    // 2=sampling, 3=codec when set by the caller; clamped to [0,3]).
 +    GGML_BACKEND_API void ggml_profile_set_phase(int phase);
 +    GGML_BACKEND_API int  ggml_profile_get_phase(void);
++    // Records one caller-defined step (e.g. one DiT sampling step) for
++    // per-step derived averages (phase wall / steps). Cheap atomic increment.
++    GGML_BACKEND_API void ggml_profile_note_step(void);
 +    // Reset/snapshot contract: call only while no graph is computing.
 +    GGML_BACKEND_API void ggml_profile_reset(void);
 +    GGML_BACKEND_API void ggml_profile_get(struct ggml_profile_snapshot * out);
@@ -51,33 +75,62 @@ index dc6453c..57dbb78 100644
      GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);
      GGML_BACKEND_API void ggml_cpu_fp32_to_i32 (const float *,     int32_t *, int64_t);
      GGML_BACKEND_API void ggml_cpu_fp32_to_fp16(const float *, ggml_fp16_t *, int64_t);
+diff --git a/src/ggml-alloc.c b/src/ggml-alloc.c
+index a5d4998..16b34c6 100644
+--- a/src/ggml-alloc.c
++++ b/src/ggml-alloc.c
+@@ -1152,6 +1152,15 @@ bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph)
+         ggml_gallocr_init_tensor(galloc, node, &node_alloc->dst);
+     }
+ 
++    // Local patch: allocation accounting for the opt-in profiler.
++    {
++        uint64_t bytes = 0;
++        for (int i = 0; i < galloc->n_buffers; i++) {
++            bytes += ggml_gallocr_get_buffer_size(galloc, i);
++        }
++        ggml_profile_alloc_add(1, bytes);
++    }
++
+     return true;
+ }
+ 
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index e3e1f27..957e013 100644
+index e3e1f27..7a0c12d 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -203,6 +203,138 @@ typedef void * thread_ret_t;
+@@ -203,6 +203,93 @@ typedef void * thread_ret_t;
  
  typedef pthread_t ggml_thread_t;
  
-+// Local patch: opt-in per-op profiling (see ggml-cpu.h). Design v2:
-+//  - Per-thread counter slots (no atomics in the hot path; only the compute
-+//    thread with index `ith` writes its own slot). Aggregation happens in
-+//    ggml_profile_get(), which sums the slots. Callers must snapshot/reset
-+//    while no graph is computing (our JNI usage does, between requests);
-+//    concurrent reads are best-effort diagnostics only.
-+//  - wall_ns is measured by thread 0 around each node's compute; nodes are
-+//    barrier-synchronized so it approximates node wall time, but it is NOT
-+//    the graph wall clock (graph_wall_ns, measured in ggml_graph_compute).
-+//  - thread_ns sums every thread's own segment durations and will exceed
-+//    wall time roughly by the parallelism factor. Never conflate them.
-+//  - Times derive from ggml_time_us() (1 us resolution -> ns values are
-+//    microsecond-quantized). Disabled cost: one relaxed atomic load/node.
++// Local patch: opt-in per-op profiling (see ggml-cpu.h). Design v3:
++//  - Counters live in per-threadpool slots (owned by the struct ggml_threadpool
++//    instance, indexed by compute-thread ith). A small global registry tracks
++//    live threadpools so ggml_profile_get() can aggregate across backends
++//    created by this library instance. Registration is structural: a snapshot
++//    holds the registry lock while summing, and a threadpool unregisters
++//    before being freed, so it cannot be freed mid-snapshot.
++//  - Recording is plain per-slot writes by the owning thread only (no hot
++//    atomics, no locks). Reset/snapshot must still be called quiescent (no
++//    graph computing) for exact values: the JNI layer guarantees this by
++//    construction (serialized synthesis, snapshot between requests).
++//  - wall_ns is thread-0 measured per-node wall (nodes are barrier-synced);
++//    thread_ns sums every thread's segment durations. They measure different
++//    things and are reported separately. graph_wall_ns is the true graph
++//    wall clock. Times derive from ggml_time_us() (1 us resolution).
 +#define GGML_PROFILE_SLOTS 32
 +#define GGML_PROFILE_PHASES 4
++#define GGML_PROFILE_MAX_POOLS 16
++
++struct ggml_threadpool;
 +
 +static atomic_int ggml_profile_enabled_flag = 0;
 +static atomic_int ggml_profile_phase_flag = 0;
 +static atomic_ullong ggml_profile_generation = 0;
++static atomic_ullong ggml_profile_alloc_calls = 0;
++static atomic_ullong ggml_profile_alloc_bytes = 0;
++static atomic_ullong ggml_profile_steps = 0;
++static atomic_ullong ggml_profile_plan_ns = 0;
 +
 +typedef struct ggml_profile_op_counter {
 +    uint64_t calls;
@@ -87,6 +140,9 @@ index e3e1f27..957e013 100644
 +    int32_t src0_type;
 +    int32_t dst_type;
 +    int64_t ne[4];
++    int32_t type_keys[4];
++    uint64_t type_calls[4];
++    uint64_t type_wall_ns[4];
 +} ggml_profile_op_counter;
 +
 +typedef struct ggml_profile_slot {
@@ -96,35 +152,101 @@ index e3e1f27..957e013 100644
 +    uint64_t graphs;
 +    uint64_t nodes;
 +    uint64_t graph_wall_ns;
-+    uint64_t plan_ns;
 +    char pad_to_cacheline[64];
 +} ggml_profile_slot;
 +
-+static struct ggml_profile_slot ggml_profile_slots[GGML_PROFILE_SLOTS];
++// Fallback slot for any (hypothetical) compute without a threadpool.
++static struct ggml_profile_slot ggml_profile_fallback_slot;
++static struct ggml_threadpool * ggml_profile_registry[GGML_PROFILE_MAX_POOLS];
++static atomic_flag ggml_profile_registry_lock = ATOMIC_FLAG_INIT;
 +
-+static inline struct ggml_profile_slot * ggml_profile_slot_for(int ith) {
-+    int idx = ith & (GGML_PROFILE_SLOTS - 1);
-+    if (idx < 0) idx += GGML_PROFILE_SLOTS;
-+    return &ggml_profile_slots[idx];
++static void ggml_profile_registry_lock_acquire(void) {
++    while (atomic_flag_test_and_set_explicit(&ggml_profile_registry_lock, memory_order_acquire)) {
++    }
 +}
 +
-+static inline void ggml_profile_record_node(const struct ggml_tensor * node, uint64_t dt_ns, int ith, int n_fused, int phase) {
++static void ggml_profile_registry_lock_release(void) {
++    atomic_flag_clear_explicit(&ggml_profile_registry_lock, memory_order_release);
++}
++
++static void ggml_profile_register_pool(struct ggml_threadpool * tp) {
++    ggml_profile_registry_lock_acquire();
++    for (int i = 0; i < GGML_PROFILE_MAX_POOLS; i++) {
++        if (ggml_profile_registry[i] == NULL) {
++            ggml_profile_registry[i] = tp;
++            break;
++        }
++    }
++    ggml_profile_registry_lock_release();
++}
++
++static void ggml_profile_unregister_pool(struct ggml_threadpool * tp) {
++    ggml_profile_registry_lock_acquire();
++    for (int i = 0; i < GGML_PROFILE_MAX_POOLS; i++) {
++        if (ggml_profile_registry[i] == tp) {
++            ggml_profile_registry[i] = NULL;
++        }
++    }
++    ggml_profile_registry_lock_release();
++}
++
+ #define GGML_THREADPOOL_N_THREADS_MASK (0xffffU)
+ #define GGML_THREADPOOL_N_THREADS_BITS (16)
+ 
+@@ -502,6 +589,9 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
+ 
+     enum ggml_status ec;
++
++    // Local patch: per-thread profile counters owned by this pool.
++    struct ggml_profile_slot profile_slots[GGML_PROFILE_SLOTS];
+ };
+ 
+ // Per-thread state
+@@ -516,6 +606,224 @@ struct ggml_compute_state {
+     int ith;
+ };
+ 
++// Local patch: profile functions that need the complete threadpool type.
++static inline struct ggml_profile_slot * ggml_profile_slot_for(struct ggml_threadpool * tp, int ith) {
++    if (!tp) {
++        return &ggml_profile_fallback_slot;
++    }
++    int idx = ith & (GGML_PROFILE_SLOTS - 1);
++    if (idx < 0) idx += GGML_PROFILE_SLOTS;
++    return &tp->profile_slots[idx];
++}
++
++static inline void ggml_profile_record_node(const struct ggml_tensor * node, uint64_t dt_ns, int ith, int n_fused, int phase, struct ggml_threadpool * tp) {
 +    if (node->op < 0 || node->op >= GGML_OP_COUNT) {
 +        return;
 +    }
-+    struct ggml_profile_slot * slot = ggml_profile_slot_for(ith);
++    struct ggml_profile_slot * slot = ggml_profile_slot_for(tp, ith);
 +    struct ggml_profile_op_counter * c = &slot->ops[node->op];
 +    c->thread_ns += dt_ns;
 +    if (phase >= 0 && phase < GGML_PROFILE_PHASES) {
 +        slot->phase_thread_ns[phase] += dt_ns;
 +    }
 +    if (ith == 0) {
++        const int32_t src0_type = node->src[0] ? (int32_t) node->src[0]->type : -1;
++        int hist = -1;
++        for (int k = 0; k < 4; k++) {
++            if (c->type_keys[k] == src0_type) { hist = k; break; }
++        }
++        if (hist < 0) {
++            hist = (int) (c->calls & 3ULL);
++            c->type_keys[hist] = src0_type;
++            c->type_calls[hist] = 0;
++            c->type_wall_ns[hist] = 0;
++        }
++        c->type_calls[hist] += 1;
++        c->type_wall_ns[hist] += dt_ns;
 +        c->calls += 1;
 +        c->wall_ns += dt_ns;
 +        if (n_fused > 0) {
 +            c->fused += (uint64_t) n_fused;
 +        }
-+        c->src0_type = node->src[0] ? (int32_t) node->src[0]->type : -1;
++        c->src0_type = src0_type;
 +        c->dst_type = (int32_t) node->type;
 +        for (int i = 0; i < 4; i++) {
 +            c->ne[i] = node->ne[i];
@@ -153,10 +275,126 @@ index e3e1f27..957e013 100644
 +    return atomic_load_explicit(&ggml_profile_phase_flag, memory_order_relaxed);
 +}
 +
++void ggml_profile_note_step(void) {
++    atomic_fetch_add_explicit(&ggml_profile_steps, 1, memory_order_relaxed);
++}
++
++void ggml_profile_alloc_add(uint64_t calls, uint64_t bytes) {
++    if (!ggml_profile_is_enabled()) {
++        return;
++    }
++    atomic_fetch_add_explicit(&ggml_profile_alloc_calls, calls, memory_order_relaxed);
++    atomic_fetch_add_explicit(&ggml_profile_alloc_bytes, bytes, memory_order_relaxed);
++}
++
 +void ggml_profile_reset(void) {
 +    // Quiescent-state contract: call only when no graph is computing.
 +    atomic_fetch_add_explicit(&ggml_profile_generation, 1, memory_order_relaxed);
-+    memset(ggml_profile_slots, 0, sizeof(ggml_profile_slots));
++    ggml_profile_registry_lock_acquire();
++    memset(&ggml_profile_fallback_slot, 0, sizeof(ggml_profile_fallback_slot));
++    for (int i = 0; i < GGML_PROFILE_MAX_POOLS; i++) {
++        struct ggml_threadpool * tp = ggml_profile_registry[i];
++        if (tp) {
++            memset(tp->profile_slots, 0, sizeof(tp->profile_slots));
++        }
++    }
++    ggml_profile_registry_lock_release();
++    atomic_store_explicit(&ggml_profile_alloc_calls, 0, memory_order_relaxed);
++    atomic_store_explicit(&ggml_profile_alloc_bytes, 0, memory_order_relaxed);
++    atomic_store_explicit(&ggml_profile_steps, 0, memory_order_relaxed);
++    atomic_store_explicit(&ggml_profile_plan_ns, 0, memory_order_relaxed);
++}
++
++static void ggml_profile_sum_slot(const struct ggml_profile_slot * slot, struct ggml_profile_snapshot * out) {
++    out->graphs += slot->graphs;
++    out->nodes += slot->nodes;
++    out->graph_wall_ns += slot->graph_wall_ns;
++    for (int ph = 0; ph < GGML_PROFILE_PHASES; ph++) {
++        out->phases[ph].wall_ns += slot->phase_wall_ns[ph];
++        out->phases[ph].thread_ns += slot->phase_thread_ns[ph];
++    }
++    for (int i = 0; i < GGML_OP_COUNT; i++) {
++        out->ops[i].calls += slot->ops[i].calls;
++        out->ops[i].wall_ns += slot->ops[i].wall_ns;
++        out->ops[i].thread_ns += slot->ops[i].thread_ns;
++        out->ops[i].fused += slot->ops[i].fused;
++        if (slot->ops[i].calls > 0) {
++            out->ops[i].src0_type = slot->ops[i].src0_type;
++            out->ops[i].dst_type = slot->ops[i].dst_type;
++            for (int j = 0; j < 4; j++) {
++                out->ops[i].ne[j] = slot->ops[i].ne[j];
++            }
++            // Merge the per-slot type mini-tables by key.
++            for (int k = 0; k < 4; k++) {
++                if (slot->ops[i].type_calls[k] == 0) {
++                    continue;
++                }
++                const int32_t key = slot->ops[i].type_keys[k];
++                int dst = -1;
++                for (int m = 0; m < 4; m++) {
++                    if (out->ops[i].type_keys[m] == key) { dst = m; break; }
++                }
++                if (dst < 0) {
++                    for (int m = 0; m < 4; m++) {
++                        if (out->ops[i].type_calls[m] == 0) { dst = m; break; }
++                    }
++                }
++                if (dst >= 0) {
++                    out->ops[i].type_keys[dst] = key;
++                    out->ops[i].type_calls[dst] += slot->ops[i].type_calls[k];
++                    out->ops[i].type_wall_ns[dst] += slot->ops[i].type_wall_ns[k];
++                }
++            }
++        }
++    }
++}
++
++// Folds a dying threadpool's counters into the fallback slot so disposable
++// pools (created per ggml_graph_compute call) do not lose their profile
++// data when they are freed and unregistered at graph end.
++static void ggml_profile_fold_pool(struct ggml_threadpool * tp) {
++    struct ggml_profile_slot * dst = &ggml_profile_fallback_slot;
++    for (int s = 0; s < GGML_PROFILE_SLOTS; s++) {
++        const struct ggml_profile_slot * src = &tp->profile_slots[s];
++        dst->graphs += src->graphs;
++        dst->nodes += src->nodes;
++        dst->graph_wall_ns += src->graph_wall_ns;
++        for (int ph = 0; ph < GGML_PROFILE_PHASES; ph++) {
++            dst->phase_wall_ns[ph] += src->phase_wall_ns[ph];
++            dst->phase_thread_ns[ph] += src->phase_thread_ns[ph];
++        }
++        for (int i = 0; i < GGML_OP_COUNT; i++) {
++            dst->ops[i].calls += src->ops[i].calls;
++            dst->ops[i].wall_ns += src->ops[i].wall_ns;
++            dst->ops[i].thread_ns += src->ops[i].thread_ns;
++            dst->ops[i].fused += src->ops[i].fused;
++            if (src->ops[i].calls > 0) {
++                dst->ops[i].src0_type = src->ops[i].src0_type;
++                dst->ops[i].dst_type = src->ops[i].dst_type;
++                for (int j = 0; j < 4; j++) {
++                    dst->ops[i].ne[j] = src->ops[i].ne[j];
++                }
++                for (int k = 0; k < 4; k++) {
++                    if (src->ops[i].type_calls[k] == 0) continue;
++                    const int32_t key = src->ops[i].type_keys[k];
++                    int slot = -1;
++                    for (int m = 0; m < 4; m++) {
++                        if (dst->ops[i].type_keys[m] == key) { slot = m; break; }
++                    }
++                    if (slot < 0) {
++                        for (int m = 0; m < 4; m++) {
++                            if (dst->ops[i].type_calls[m] == 0) { slot = m; break; }
++                        }
++                    }
++                    if (slot >= 0) {
++                        dst->ops[i].type_keys[slot] = key;
++                        dst->ops[i].type_calls[slot] += src->ops[i].type_calls[k];
++                        dst->ops[i].type_wall_ns[slot] += src->ops[i].type_wall_ns[k];
++                    }
++                }
++            }
++        }
++    }
 +}
 +
 +void ggml_profile_get(struct ggml_profile_snapshot * out) {
@@ -165,36 +403,41 @@ index e3e1f27..957e013 100644
 +    }
 +    memset(out, 0, sizeof(*out));
 +    out->generation = atomic_load_explicit(&ggml_profile_generation, memory_order_relaxed);
-+    for (int s = 0; s < GGML_PROFILE_SLOTS; s++) {
-+        const struct ggml_profile_slot * slot = &ggml_profile_slots[s];
-+        out->graphs += slot->graphs;
-+        out->nodes += slot->nodes;
-+        out->graph_wall_ns += slot->graph_wall_ns;
-+        out->plan_ns += slot->plan_ns;
-+        for (int ph = 0; ph < GGML_PROFILE_PHASES; ph++) {
-+            out->phases[ph].wall_ns += slot->phase_wall_ns[ph];
-+            out->phases[ph].thread_ns += slot->phase_thread_ns[ph];
++    out->alloc_calls = atomic_load_explicit(&ggml_profile_alloc_calls, memory_order_relaxed);
++    out->alloc_bytes = atomic_load_explicit(&ggml_profile_alloc_bytes, memory_order_relaxed);
++    out->steps = atomic_load_explicit(&ggml_profile_steps, memory_order_relaxed);
++    out->plan_ns = atomic_load_explicit(&ggml_profile_plan_ns, memory_order_relaxed);
++    ggml_profile_registry_lock_acquire();
++    ggml_profile_sum_slot(&ggml_profile_fallback_slot, out);
++    for (int i = 0; i < GGML_PROFILE_MAX_POOLS; i++) {
++        struct ggml_threadpool * tp = ggml_profile_registry[i];
++        if (!tp) {
++            continue;
 +        }
-+        for (int i = 0; i < GGML_OP_COUNT; i++) {
-+            out->ops[i].calls += slot->ops[i].calls;
-+            out->ops[i].wall_ns += slot->ops[i].wall_ns;
-+            out->ops[i].thread_ns += slot->ops[i].thread_ns;
-+            out->ops[i].fused += slot->ops[i].fused;
-+            if (slot->ops[i].calls > 0) {
-+                out->ops[i].src0_type = slot->ops[i].src0_type;
-+                out->ops[i].dst_type = slot->ops[i].dst_type;
-+                for (int j = 0; j < 4; j++) {
-+                    out->ops[i].ne[j] = slot->ops[i].ne[j];
-+                }
-+            }
++        // Graph totals live only in slot 0 (zero in other slots by
++        // construction), ops/phases are summed over every slot.
++        for (int s = 0; s < GGML_PROFILE_SLOTS; s++) {
++            ggml_profile_sum_slot(&tp->profile_slots[s], out);
 +        }
 +    }
++    ggml_profile_registry_lock_release();
 +}
 +
- #define GGML_THREADPOOL_N_THREADS_MASK (0xffffU)
- #define GGML_THREADPOOL_N_THREADS_BITS (16)
++
++
+ // Helpers for polling loops
+ #if defined(__aarch64__) && ( defined(__clang__) || defined(__GNUC__) )
+ static inline void ggml_thread_cpu_relax(void) {
+@@ -2758,6 +3066,8 @@ static void ggml_thread_cpumask_next(const bool * global_mask, bool * local_mask
+ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+     if (!threadpool) return;
  
-@@ -3168,12 +3300,18 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
++    ggml_profile_unregister_pool(threadpool);
++
+     const int n_threads = threadpool->n_threads;
+ 
+ #ifndef GGML_USE_OPENMP
+@@ -3168,12 +3478,18 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
  
          // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
          // Try fused ops, fall back to normal compute
@@ -208,12 +451,22 @@ index e3e1f27..957e013 100644
              ggml_compute_forward(&params, node);
          }
 +        if (prof_node) {
-+            ggml_profile_record_node(node, ((uint64_t) ggml_time_us() - prof_t0) * 1000ULL, state->ith, n_fused, prof_phase);
++            ggml_profile_record_node(node, ((uint64_t) ggml_time_us() - prof_t0) * 1000ULL, state->ith, n_fused, prof_phase, state->threadpool);
 +        }
  
          if (state->ith == 0 && cplan->abort_callback &&
                  cplan->abort_callback(cplan->abort_callback_data)) {
-@@ -3417,6 +3555,8 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+@@ -3409,6 +3725,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+     }
+ #endif // GGML_USE_OPENMP
+ 
++    memset(threadpool->profile_slots, 0, sizeof(threadpool->profile_slots));
++    ggml_profile_register_pool(threadpool);
++
+     return threadpool;
+ }
+ 
+@@ -3417,6 +3736,8 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
  }
  
  enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
@@ -222,18 +475,26 @@ index e3e1f27..957e013 100644
      ggml_cpu_init();
  
      GGML_ASSERT(cplan);
-@@ -3490,11 +3630,23 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
-         ggml_threadpool_free(threadpool);
-     }
+@@ -3486,6 +3807,18 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+ 
+     enum ggml_status ret = threadpool->ec;
  
 +    if (prof_graph) {
-+        struct ggml_profile_slot * slot0 = &ggml_profile_slots[0];
++        struct ggml_profile_slot * slot0 = &threadpool->profile_slots[0];
 +        slot0->graphs += 1;
 +        slot0->nodes += (uint64_t) cgraph->n_nodes;
 +        slot0->graph_wall_ns += ((uint64_t) ggml_time_us() - prof_t0) * 1000ULL;
 +    }
 +
-     return ret;
++    if (disposable_threadpool && prof_graph) {
++        // Preserve this pool's counters before it is freed/unregistered.
++        ggml_profile_fold_pool(threadpool);
++    }
++
+     if (disposable_threadpool) {
+         ggml_threadpool_free(threadpool);
+     }
+@@ -3494,7 +3827,13 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
  }
  
  enum ggml_status ggml_graph_compute_with_ctx(struct ggml_context * ctx, struct ggml_cgraph * cgraph, int n_threads) {
@@ -241,7 +502,8 @@ index e3e1f27..957e013 100644
 +    const uint64_t prof_plan_t0 = prof_plan ? (uint64_t) ggml_time_us() : 0;
      struct ggml_cplan cplan = ggml_graph_plan(cgraph, n_threads, NULL);
 +    if (prof_plan) {
-+        ggml_profile_slots[0].plan_ns += ((uint64_t) ggml_time_us() - prof_plan_t0) * 1000ULL;
++        atomic_fetch_add_explicit(&ggml_profile_plan_ns,
++                                  ((uint64_t) ggml_time_us() - prof_plan_t0) * 1000ULL, memory_order_relaxed);
 +    }
  
      cplan.work_data = (uint8_t *)ggml_new_buffer(ctx, cplan.work_size);

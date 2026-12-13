@@ -38,6 +38,10 @@ class ZonosEngine(
     /** DEBUG-ONLY (BenchmarkRunner): overrides load thread count; null = auto. */
     @Volatile
     var benchLoadThreads: Int? = null
+
+    /** EXPERIMENT (default OFF, benchmark-only): split generate/decode path. */
+    @Volatile
+    var experimentalSplitDecode: Boolean = false
     private val generatedDir = File(context.filesDir, "generated").apply { mkdirs() }
 
     @Volatile
@@ -73,12 +77,21 @@ class ZonosEngine(
                         writer.write(samples)
                     }
                 }
-                val status = ZonosNative.nativeSynthesize(
-                    handle = modelHandle,
-                    text = request.text,
-                    seed = request.params.seed.coerceAtLeast(0).toLong(),
-                    callback = callback,
-                )
+                val status = if (experimentalSplitDecode) {
+                    ZonosNative.nativeSynthesizeSplit(
+                        handle = modelHandle,
+                        text = request.text,
+                        seed = request.params.seed.coerceAtLeast(0).toLong(),
+                        callback = callback,
+                    )
+                } else {
+                    ZonosNative.nativeSynthesize(
+                        handle = modelHandle,
+                        text = request.text,
+                        seed = request.params.seed.coerceAtLeast(0).toLong(),
+                        callback = callback,
+                    )
+                }
                 if (status == 1) {
                     if (!currentCoroutineContext().isActive) {
                         throw CancellationException("zonos3 の生成をキャンセルしました")

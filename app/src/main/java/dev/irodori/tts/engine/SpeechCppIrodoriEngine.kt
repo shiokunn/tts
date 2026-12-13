@@ -465,8 +465,12 @@ class SpeechCppIrodoriEngine(
     }
 
     override fun cancel() {
-        val current = synchronized(this) { handle }
-        if (current != 0L && SpeechCppNative.nativeAcquire(current)) {
+        // Handle read + acquire in ONE monitor hold: close() cannot snapshot
+        // and async-unload the handle between the read and the acquire.
+        val current = synchronized(this) {
+            handle.takeIf { it != 0L && SpeechCppNative.nativeAcquire(it) } ?: 0L
+        }
+        if (current != 0L) {
             try {
                 SpeechCppNative.nativeCancel(current)
             } finally {
@@ -636,17 +640,24 @@ class SpeechCppIrodoriEngine(
      * and acquire.
      */
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
-        synchronized(this) { handle }.takeIf { it != 0L }?.let { existing ->
-            if (SpeechCppNative.nativeAcquire(existing)) return existing
-        }
+        synchronized(this) {
+            handle.takeIf { it != 0L && SpeechCppNative.nativeAcquire(it) }
+        }?.let { return it }
         return loadMutex.withLock {
             while (true) {
-                val existing = synchronized(this) { handle }
-                if (existing != 0L) {
-                    if (SpeechCppNative.nativeAcquire(existing)) return@withLock existing
-                    synchronized(this) { if (handle == existing) handle = 0L }
-                    continue
+                // Read + acquire + (clear-on-failure) atomically under the
+                // monitor: close() snapshots under the same monitor, so the
+                // handle cannot transition installed->closing mid-acquire.
+                val acquired = synchronized(this) {
+                    val h = handle
+                    if (h != 0L && SpeechCppNative.nativeAcquire(h)) {
+                        h
+                    } else {
+                        if (h != 0L) handle = 0L
+                        0L
+                    }
                 }
+                if (acquired != 0L) return@withLock acquired
                 val epochAtLoadStart = loadEpoch
                 val model = modelFile()
                     ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
@@ -677,30 +688,45 @@ class SpeechCppIrodoriEngine(
                 // entirely after (its snapshot captures this handle and the
                 // async unload drops the owner ref; our caller ref below, if
                 // acquired in time, keeps the handle alive until release).
-                val installed = synchronized(this) {
+                // Install + acquire in ONE monitor hold. After this block the
+                // caller ref is held, so no concurrent async unload can free
+                // the handle under us; if we did not install, we still own the
+                // only ref and unload frees it. If we installed but acquire
+                // failed (JNI closed by the async unload of a close() whose
+                // snapshot raced us), clear every piece of published state so
+                // no stale capabilities/sample-rate survive, and retry.
+                var installed = false
+                var acquiredNew = false
+                synchronized(this) {
                     if (loadEpoch == epochAtLoadStart && handle == 0L) {
-                        handle = loaded
-                        modelInfo = infoText
-                        capabilities = caps
-                        sampleRateCache = rate
-                        true
-                    } else {
-                        false
+                        installed = true
+                        if (SpeechCppNative.nativeAcquire(loaded)) {
+                            handle = loaded
+                            modelInfo = infoText
+                            capabilities = caps
+                            sampleRateCache = rate
+                            acquiredNew = true
+                        }
                     }
                 }
                 if (!installed) {
-                    // Never installed: we still own the only ref, unload frees it.
                     SpeechCppNative.nativeUnloadModel(loaded)
                     continue
                 }
-                if (SpeechCppNative.nativeAcquire(loaded)) {
-                    caps?.let { onCapabilities?.invoke(it) }
-                    onProgress(0.07f, "モデルの準備ができました")
-                    return@withLock loaded
+                if (!acquiredNew) {
+                    synchronized(this) {
+                        if (handle == loaded) {
+                            handle = 0L
+                            modelInfo = ""
+                            capabilities = null
+                            sampleRateCache = 0
+                        }
+                    }
+                    continue
                 }
-                // Closed concurrently between install and acquire: the async
-                // unload owns the owner ref now; do not unload again. Retry.
-                synchronized(this) { if (handle == loaded) handle = 0L }
+                caps?.let { onCapabilities?.invoke(it) }
+                onProgress(0.07f, "モデルの準備ができました")
+                return@withLock loaded
             }
             error("ensureLoaded: unreachable")
         }

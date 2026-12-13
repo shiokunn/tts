@@ -42,6 +42,9 @@ object LlmNative {
 
     external fun nativeCancel()
 
+    /** Logits of the last prompt token of the most recent generate (empty if none). */
+    external fun nativeLastPromptLogits(): FloatArray
+
     external fun nativeLastStatus(): Int
 
     external fun nativeLastError(): String

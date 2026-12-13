@@ -1,5 +1,5 @@
 diff --git a/src/families/irodori-tts/sampler.cpp b/src/families/irodori-tts/sampler.cpp
-index 77a460c..ebabc57 100644
+index 77a460c..94f3810 100644
 --- a/src/families/irodori-tts/sampler.cpp
 +++ b/src/families/irodori-tts/sampler.cpp
 @@ -4,8 +4,10 @@
@@ -33,21 +33,33 @@ index 77a460c..ebabc57 100644
      // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32: a coefficient of 0 leaves each time
      // as it is. RF then starts just short of pure noise.
      std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
-@@ -299,6 +312,12 @@ std::vector<float> Sampler::velocity(const Conditions & c, const std::vector<flo
+@@ -299,6 +312,24 @@ std::vector<float> Sampler::velocity(const Conditions & c, const std::vector<flo
      Graph graph;
      ggml_tensor * result = dit_.build(graph, x, frames, t, t - t_next, c, b, speaker_scale(g, times, step));
      graph.output(result);
-+    struct ProfPhaseGuard {  // local patch: sampling phase, exception-safe
++    struct ProfPhaseGuard {  // local patch: sampling phase + optional per-stage threads, exception-safe
 +        int prev;
-+        explicit ProfPhaseGuard(int phase) : prev(ggml_profile_get_phase()) { ggml_profile_set_phase(phase); }
-+        ~ProfPhaseGuard() { ggml_profile_set_phase(prev); }
++        explicit ProfPhaseGuard(ggml_backend_t backend) : prev(ggml_profile_get_phase()), backend_(backend) {
++            ggml_profile_set_phase(2);
++            if (const char * v = std::getenv("IRODORI_THREADS_P2")) {
++                if (const int n = std::atoi(v); n > 0) ggml_backend_cpu_set_n_threads(backend_, n);
++            }
++        }
++        ~ProfPhaseGuard() {
++            ggml_profile_set_phase(prev);
++            if (const char * v = std::getenv("IRODORI_THREADS_DEFAULT")) {
++                if (const int n = std::atoi(v); n > 0) ggml_backend_cpu_set_n_threads(backend_, n);
++            }
++        }
++        ggml_backend_t backend_;
 +    };
-+    const ProfPhaseGuard prof_guard(2);
++    const ProfPhaseGuard prof_guard(backend_);
++    ggml_profile_note_step();
      graph.compute(backend_, allocr_);
      std::vector<float> v = Graph::read(result);
      if (out) *out = v;
 diff --git a/src/families/irodori-tts/synthesizer.cpp b/src/families/irodori-tts/synthesizer.cpp
-index e5566d8..12e8384 100644
+index e5566d8..24d42d9 100644
 --- a/src/families/irodori-tts/synthesizer.cpp
 +++ b/src/families/irodori-tts/synthesizer.cpp
 @@ -3,8 +3,10 @@
@@ -61,7 +73,7 @@ index e5566d8..12e8384 100644
  #include "error.h"
  #include "layout.h"
  #include "loudness.h"
-@@ -24,6 +26,14 @@ struct Timer {
+@@ -24,6 +26,26 @@ struct Timer {
      ~Timer() { total += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); }
  };
  
@@ -69,14 +81,26 @@ index e5566d8..12e8384 100644
 +// restores the previous phase on destruction, including exception paths.
 +struct ProfilePhase {
 +    int prev;
-+    explicit ProfilePhase(int phase) : prev(ggml_profile_get_phase()) { ggml_profile_set_phase(phase); }
-+    ~ProfilePhase() { ggml_profile_set_phase(prev); }
++    ggml_backend_t backend;
++    ProfilePhase(int phase, ggml_backend_t backend_) : prev(ggml_profile_get_phase()), backend(backend_) {
++        ggml_profile_set_phase(phase);
++        const std::string key = "IRODORI_THREADS_P" + std::to_string(phase);
++        if (const char * v = std::getenv(key.c_str())) {
++            if (const int n = std::atoi(v); n > 0) ggml_backend_cpu_set_n_threads(backend, n);
++        }
++    }
++    ~ProfilePhase() {
++        ggml_profile_set_phase(prev);
++        if (const char * v = std::getenv("IRODORI_THREADS_DEFAULT")) {
++            if (const int n = std::atoi(v); n > 0) ggml_backend_cpu_set_n_threads(backend, n);
++        }
++    }
 +};
 +
  }  // namespace
  
  TailCut::TailCut(const ModelFile & m)
-@@ -76,7 +86,15 @@ int TailCut::flattening_point(const std::vector<float> & latent, int frames, int
+@@ -76,7 +98,20 @@ int TailCut::flattening_point(const std::vector<float> & latent, int frames, int
   * chunked codec differs by up to 7e-4 between chunkings and keeps a fixed schedule.
   */
  WindowRule Synthesizer::window_rule(int hop, int sample_rate, int margin) {
@@ -89,23 +113,28 @@ index e5566d8..12e8384 100644
 +        const int parsed = std::atoi(v);
 +        if (parsed >= 12 && parsed <= 384) ceiling = parsed;
 +    }
-+    return {12, 24, ceiling, margin, (double) hop / sample_rate, 0.1};
++    int margin_scaled = margin;
++    if (const char * v = std::getenv("IRODORI_CODEC_MARGIN_SCALE")) {
++        const double scale = std::strtod(v, nullptr);
++        if (scale > 0.0 && scale <= 4.0) margin_scaled = (int) std::lround(margin * scale);
++    }
++    return {12, 24, ceiling, margin_scaled, (double) hop / sample_rate, 0.1};
  }
  
  Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend, std::optional<Attention> attention)
-@@ -216,6 +234,7 @@ Synthesizer::Checked Synthesizer::check(const Request & r, const Voice & voice)
+@@ -216,6 +251,7 @@ Synthesizer::Checked Synthesizer::check(const Request & r, const Voice & voice)
  Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voice, const std::string & original, const std::string & text,
                                             bool predict) {
      const bool continuation = !original.empty();
-+    const ProfilePhase prof_phase(1);  // text/prepare phase for ggml profiling
++    const ProfilePhase prof_phase(1, backend_);  // text/prepare phase for ggml profiling
      Prepared p;
      Conditions & c = p.c;
      c.speaker = voice.speaker;
-@@ -395,6 +414,7 @@ std::vector<float> Synthesizer::pass(const Request & r, const Checked & k, const
+@@ -395,6 +431,7 @@ std::vector<float> Synthesizer::pass(const Request & r, const Checked & k, const
          if (flat > 0) samples = std::min(samples, (int64_t) flat * codec_.hop());
      }
      {
-+        const ProfilePhase prof_phase(3);  // codec phase for ggml profiling
++        const ProfilePhase prof_phase(3, backend_);  // codec phase for ggml profiling
          Timer t{st.codec};
          // The runtime decodes a continuation after the last second of its history, which the decoder's receptive field
          // reaches, and leaves that second out of the audio.

@@ -159,6 +159,20 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionLabel("LLM下書き")
                     GlassButton(
+                        label = "LLM KV比較（正当性）",
+                        onClick = {
+                            run("llmKv") {
+                                BenchmarkRunner.measureLlmKvCompare(
+                                    container.llmModels,
+                                    container.themeText,
+                                    threads = threads ?: 0,
+                                )
+                            }
+                        },
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GlassButton(
                         label = "LLMを計測",
                         onClick = {
                             run("LLM") {

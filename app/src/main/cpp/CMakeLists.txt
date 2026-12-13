@@ -87,7 +87,7 @@ function(iroodori_apply_patch patch_name patch_sha256 target_dir expected_head)
     # retry below covers environments without it.
     find_program(IRODORI_FLOCK_EXECUTABLE NAMES flock)
     if (IRODORI_FLOCK_EXECUTABLE)
-        set(apply_cmd ${IRODORI_FLOCK_EXECUTABLE} ${CMAKE_BINARY_DIR}/patches-${patch_name}.lock
+        set(apply_cmd ${IRODORI_FLOCK_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/patches/.apply-${patch_name}.lock
             ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} apply ${patch_file})
     else()
         set(apply_cmd ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} apply ${patch_file})
@@ -118,11 +118,11 @@ iroodori_apply_patch(speech-cpp-timing.patch
     ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
     "2ed21e9e53bf9fe734aecc1266b137e68783e7e4")
 iroodori_apply_patch(speech-cpp-experiments.patch
-    "9ff7560849e59f2bbc51729892e11a00f5df768958d64f2ebc85d6a7860da582"
+    "c2ba3d356fd68ba8ba2a8c69241a0af604c2bc3baf4573ebd0dd50e35d41418f"
     ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
     "2ed21e9e53bf9fe734aecc1266b137e68783e7e4")
 iroodori_apply_patch(ggml-profile.patch
-    "fee3d9e2190e9b304ad02d59d5e6157d0a160d61ce7280ce08c8abba87a2ea90"
+    "b4c389488cf53c090e44e858cbdc2922ddecb96d7b6129a7c9593743d17ab302"
     ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/ggml
     "2e0321200c448d94b3528ff69e432125967a8430")
 add_subdirectory(speech.cpp EXCLUDE_FROM_ALL)

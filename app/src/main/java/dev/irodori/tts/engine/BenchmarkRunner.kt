@@ -102,6 +102,63 @@ object BenchmarkRunner {
     }
 
     /**
+     * KV-reuse equivalence check (correctness, not speed): runs the same
+     * greedy chat with reuse OFF, then ON twice (prime + identical-prompt
+     * reuse). Compares generated text and last-prompt-token logits
+     * (argmax + sum of squares) between OFF and the reused run. Equality is
+     * the acceptance criterion for enabling reusePrefix anywhere.
+     */
+    suspend fun measureLlmKvCompare(
+        models: LlmModelManager,
+        themeText: ThemeTextEngine,
+        threads: Int = 0,
+    ): List<String> = withContext(Dispatchers.Default) {
+        val file = models.readyFile()
+            ?: return@withContext listOf("LLM KV比較: モデルがありません")
+        if (!LlmNative.available) return@withContext listOf("LLM KV比較: ネイティブ未読込")
+        themeText.unload()
+        val loadError = LlmNative.nativeLoad(file.absolutePath, threads)
+        if (loadError.isNotEmpty()) return@withContext listOf("LLM KV比較 load失敗: $loadError")
+        fun checksum(logits: FloatArray): String {
+            if (logits.isEmpty()) return "empty"
+            var bestIdx = 0
+            var best = logits[0]
+            var sumsq = 0.0
+            for (i in logits.indices) {
+                val v = logits[i].toDouble()
+                sumsq += v * v
+                if (logits[i] > best) {
+                    best = logits[i]
+                    bestIdx = i
+                }
+            }
+            return "argmax=$bestIdx sumsq=%.4f n=%d".format(sumsq, logits.size)
+        }
+        val system = "あなたは日本語の文章作成アシスタントです。"
+        val user = "雨の日に傘を忘れた少女について、短い一文を書いてください。"
+        fun run(reuse: Boolean): Pair<String, String> {
+            val text = LlmNative.nativeGenerate(system, user, 32, 0f, null, reuse)
+            val status = LlmNative.nativeLastStatus()
+            require(status == 0) { "nativeGenerate status=$status ${LlmNative.nativeLastError()}" }
+            return text.trim() to checksum(LlmNative.nativeLastPromptLogits())
+        }
+        try {
+            val (offText, offLogits) = run(false)
+            run(true) // prime the cached prompt
+            val t0 = System.currentTimeMillis()
+            val (onText, onLogits) = run(true) // identical prompt: suffix = last token only
+            val reuseMs = System.currentTimeMillis() - t0
+            listOf(
+                "LLM KV比較 reuse=OFF: logits $offLogits text=「$offText」",
+                "LLM KV比較 reuse=ON(同一prompt): logits $onLogits text=「$onText」 (${reuseMs}ms)",
+                "LLM KV比較 一致判定: logits=${offLogits == onLogits} text=${offText == onText}",
+            )
+        } finally {
+            themeText.unload()
+        }
+    }
+
+    /**
      * Cold + warm synthesis through a TTS engine with fixed seed.
      * [threads] null = native auto (availableProcessors, cap 8), deliberately
      * NOT the production default: the performance flavor defaults production
