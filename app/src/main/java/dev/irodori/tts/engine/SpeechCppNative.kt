@@ -22,6 +22,18 @@ object SpeechCppNative {
 
     external fun nativeUnloadModel(handle: Long)
 
+    /**
+     * Retains the native handle (fails false once closing). Every successful
+     * acquire must be balanced by [nativeRelease]. ensureLoaded hands out an
+     * already-acquired reference; close() drops the owner reference async.
+     */
+    external fun nativeAcquire(handle: Long): Boolean
+
+    external fun nativeRelease(handle: Long)
+
+    /** Sets/unsets a process env var read by the native experiments (null unsets). */
+    external fun nativeSetEnv(name: String, value: String?)
+
     external fun nativeCancel(handle: Long)
 
     external fun nativeSynthesize(

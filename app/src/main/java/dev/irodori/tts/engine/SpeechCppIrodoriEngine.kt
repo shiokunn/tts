@@ -9,7 +9,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -210,6 +213,22 @@ internal fun parseModelCapabilities(raw: String): ModelCapabilities? {
     )
 }
 
+/**
+ * Pure eviction selection for the reference cache: `exceptPath` (just used)
+ * is always retained; of the rest, the newest (keep-1) by lastModified
+ * survive. Returns absolute paths to delete.
+ */
+internal fun refCacheEvictions(
+    entries: List<Pair<String, Long>>,
+    keep: Int,
+    exceptPath: String,
+): List<String> {
+    val others = entries
+        .filter { it.first != exceptPath }
+        .sortedByDescending { it.second }
+    return others.drop((keep - 1).coerceAtLeast(0)).map { it.first }
+}
+
 /** Direct stage timings reported by the library for one native call. */
 internal data class DirectTiming(
     val textMs: Long,
@@ -308,10 +327,23 @@ class SpeechCppIrodoriEngine(
     @Volatile
     private var loadEpoch = 0L
 
+    /** Sample rate captured once at install time (avoids per-synthesis JNI calls). */
+    @Volatile
+    private var sampleRateCache: Int = 0
+
+    /** Async unload jobs from close(); a new load joins the pending one first. */
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var pendingUnload: Job? = null
+
     override suspend fun preload() {
         if (!SpeechCppNative.available) return
         if (modelFile() == null) return
-        runCatching { ensureLoaded { _, _ -> } }
+        runCatching {
+            val h = ensureLoaded { _, _ -> }
+            SpeechCppNative.nativeRelease(h)
+        }
     }
 
     override suspend fun isReady(): Boolean =
@@ -329,9 +361,12 @@ class SpeechCppIrodoriEngine(
         val totalStart = System.nanoTime()
         val wasLoaded = synchronized(this) { handle } != 0L
         val loadStart = System.nanoTime()
+        // ensureLoaded returns with a caller reference held (nativeAcquire);
+        // released in the finally below.
         val modelHandle = ensureLoaded(onProgress)
+        try {
         val loadMs = if (wasLoaded) 0 else (System.nanoTime() - loadStart) / 1_000_000
-        val sampleRate = SpeechCppNative.nativeSampleRate(modelHandle).let { if (it > 0) it else 48_000 }
+        val sampleRate = sampleRateCache.takeIf { it > 0 } ?: 48_000
 
         onProgress(0.08f, "参照音声を準備しています")
         val refStart = System.nanoTime()
@@ -423,19 +458,33 @@ class SpeechCppIrodoriEngine(
             writer.abort()
             throw t
         }
+        } finally {
+            SpeechCppNative.nativeRelease(modelHandle)
+        }
         }
     }
 
-    @Synchronized
     override fun cancel() {
-        val current = handle
-        if (current != 0L) SpeechCppNative.nativeCancel(current)
+        val current = synchronized(this) { handle }
+        if (current != 0L && SpeechCppNative.nativeAcquire(current)) {
+            try {
+                SpeechCppNative.nativeCancel(current)
+            } finally {
+                SpeechCppNative.nativeRelease(current)
+            }
+        }
     }
 
     override fun close() {
-        // 1) Invalidate installs atomically with the epoch bump: a load that
-        //    finishes after this point sees the changed epoch inside the same
-        //    monitor and discards its handle instead of installing it.
+        // Synchronous part (brief monitor hold only): invalidate installs and
+        // snapshot the installed handle. The native unload itself runs async
+        // on closeScope: it marks the handle closed, cancels any running
+        // synthesis, and the JNI refcount frees the handle when the last
+        // retained caller (in-flight synthesis/preload) releases it. close()
+        // therefore never blocks the caller (no runBlocking, safe from the
+        // main thread). A subsequent load joins the pending unload first
+        // (see ensureLoaded), bounding peak memory to ~one extra model only
+        // while a cancelled synthesis unwinds.
         val stale: Long
         synchronized(this) {
             loadEpoch++
@@ -443,18 +492,18 @@ class SpeechCppIrodoriEngine(
             handle = 0L
             modelInfo = ""
             capabilities = null
+            sampleRateCache = 0
         }
         onCapabilities?.invoke(null)
-        // 2) Wait out any in-flight synthesis: it holds synthesisMutex across
-        //    the native call, and the JNI handle pointer must not be freed
-        //    while a synthesize could still enter native code with it.
-        //    Never call close() from inside a synthesis coroutine (deadlock).
-        runBlocking { synthesisMutex.withLock { } }
-        // 3) Now no thread can be inside nativeSynthesize with `stale`.
         if (stale != 0L) {
-            runCatching { SpeechCppNative.nativeUnloadModel(stale) }
+            runCatching { SpeechCppNative.nativeCancel(stale) }
+            pendingUnload = closeScope.launch {
+                runCatching { SpeechCppNative.nativeUnloadModel(stale) }
+            }
         }
-        cacheDir.deleteRecursively()
+        // cacheDir is intentionally NOT deleted here: it is bounded by the
+        // reference-cache prune (newest 4), and deleting asynchronously
+        // could race a new prepareReference() write.
     }
 
     /**
@@ -580,53 +629,80 @@ class SpeechCppIrodoriEngine(
         chunks.forEach { writer.write(it) }
     }
 
+    /**
+     * Returns a handle with a caller reference held (nativeAcquire). Every
+     * caller MUST release it exactly once (synthesize/preload do). Retries
+     * internally when a concurrent close() wins the race between install
+     * and acquire.
+     */
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
-        val existing = synchronized(this) { handle }
-        if (existing != 0L) return existing
+        synchronized(this) { handle }.takeIf { it != 0L }?.let { existing ->
+            if (SpeechCppNative.nativeAcquire(existing)) return existing
+        }
         return loadMutex.withLock {
-            val already = synchronized(this) { handle }
-            if (already != 0L) return@withLock already
-            val epochAtLoadStart = loadEpoch
-            val model = modelFile()
-                ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
-            onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
-            val loaded = withContext(Dispatchers.IO) {
-                val threads = engineLoadThreads(benchLoadThreads)
-                val value = SpeechCppNative.nativeLoadModel(model.absolutePath, threads)
-                if (value == 0L) {
-                    throw IllegalStateException(
-                        SpeechCppNative.errorMessage(
-                            "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
-                        ),
-                    )
+            while (true) {
+                val existing = synchronized(this) { handle }
+                if (existing != 0L) {
+                    if (SpeechCppNative.nativeAcquire(existing)) return@withLock existing
+                    synchronized(this) { if (handle == existing) handle = 0L }
+                    continue
                 }
-                value
-            }
-            val infoText = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
-                .getOrDefault("")
-            val caps = parseModelCapabilities(infoText)
-            // Epoch check, handle registration, and capabilities publication
-            // in ONE monitor hold: a concurrent close() either happened
-            // entirely before (epoch changed -> discard this load) or runs
-            // entirely after (it waits the synthesisMutex and unloads the
-            // handle installed here). No torn intermediate state.
-            val installed = synchronized(this) {
-                if (loadEpoch == epochAtLoadStart && handle == 0L) {
-                    handle = loaded
-                    modelInfo = infoText
-                    capabilities = caps
-                    true
-                } else {
-                    false
+                val epochAtLoadStart = loadEpoch
+                val model = modelFile()
+                    ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
+                // Join a pending async unload of the previous model first so
+                // two 1.7 GB weight sets do not coexist longer than necessary.
+                runCatching { pendingUnload?.join() }
+                onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
+                val loaded = withContext(Dispatchers.IO) {
+                    val threads = engineLoadThreads(benchLoadThreads)
+                    val value = SpeechCppNative.nativeLoadModel(model.absolutePath, threads)
+                    if (value == 0L) {
+                        throw IllegalStateException(
+                            SpeechCppNative.errorMessage(
+                                "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
+                            ),
+                        )
+                    }
+                    value
                 }
+                val infoText = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
+                    .getOrDefault("")
+                val caps = parseModelCapabilities(infoText)
+                val rate = runCatching { SpeechCppNative.nativeSampleRate(loaded) }
+                    .getOrDefault(0)
+                // Epoch check, handle registration, and capabilities publication
+                // in ONE monitor hold: a concurrent close() either happened
+                // entirely before (epoch changed -> discard this load) or runs
+                // entirely after (its snapshot captures this handle and the
+                // async unload drops the owner ref; our caller ref below, if
+                // acquired in time, keeps the handle alive until release).
+                val installed = synchronized(this) {
+                    if (loadEpoch == epochAtLoadStart && handle == 0L) {
+                        handle = loaded
+                        modelInfo = infoText
+                        capabilities = caps
+                        sampleRateCache = rate
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!installed) {
+                    // Never installed: we still own the only ref, unload frees it.
+                    SpeechCppNative.nativeUnloadModel(loaded)
+                    continue
+                }
+                if (SpeechCppNative.nativeAcquire(loaded)) {
+                    caps?.let { onCapabilities?.invoke(it) }
+                    onProgress(0.07f, "モデルの準備ができました")
+                    return@withLock loaded
+                }
+                // Closed concurrently between install and acquire: the async
+                // unload owns the owner ref now; do not unload again. Retry.
+                synchronized(this) { if (handle == loaded) handle = 0L }
             }
-            if (!installed) {
-                SpeechCppNative.nativeUnloadModel(loaded)
-                error("エンジンが閉じられたためモデルを解放しました")
-            }
-            caps?.let { onCapabilities?.invoke(it) }
-            onProgress(0.07f, "モデルの準備ができました")
-            loaded
+            error("ensureLoaded: unreachable")
         }
     }
 
@@ -711,9 +787,10 @@ class SpeechCppIrodoriEngine(
             val files = cacheDir.listFiles { f -> f.name.startsWith("refcache_") } ?: return
             files.filter { it.name.contains(".tmp-") }.forEach { it.delete() }
             val entries = files
-                .filter { it.name.endsWith(".wav") && it.absolutePath != except.absolutePath }
-                .sortedByDescending { it.lastModified() }
-            entries.drop(REF_CACHE_KEEP - 1).forEach { it.delete() }
+                .filter { it.name.endsWith(".wav") }
+                .map { it.absolutePath to it.lastModified() }
+            refCacheEvictions(entries, REF_CACHE_KEEP, except.absolutePath)
+                .forEach { File(it).delete() }
         }
     }
 

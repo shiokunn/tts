@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -29,6 +30,12 @@ struct ModelHandle {
     std::condition_variable run_cv;
     bool running = false;
     bool closed = false;
+    // Reference count: 1 owner ref (dropped by nativeUnloadModel) + 1 per
+    // Kotlin-side acquire (synthesis/preload sessions). The handle (and its
+    // speech_model) is freed only when closed && refs==0, so a concurrent
+    // unload can never free memory a retained caller is still using.
+    std::atomic<int> refs{1};
+    std::mutex delete_mutex;
 
     std::mutex request_mutex;
     speech_request * request = nullptr;
@@ -63,6 +70,28 @@ struct ModelHandle {
     std::unordered_map<std::string, std::string> voices;
     int voice_serial = 0;
 };
+
+bool handle_retain(ModelHandle * m) {
+    if (!m) return false;
+    std::lock_guard<std::mutex> lock(m->run_mutex);
+    if (m->closed) return false;
+    m->refs.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void handle_release(ModelHandle * m) {
+    if (!m) return;
+    if (m->refs.fetch_sub(1, std::memory_order_relaxed) == 1) {
+        std::lock_guard<std::mutex> lock(m->delete_mutex);
+        if (m->closed && m->refs.load(std::memory_order_relaxed) == 0) {
+            if (m->model) {
+                speech_model_free(m->model);
+                m->model = nullptr;
+            }
+            delete m;
+        }
+    }
+}
 
 thread_local int g_last_status = SPEECH_OK;
 thread_local std::string g_last_error;
@@ -406,9 +435,9 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeUnloadModel(JNIEnv *, jobject,
         std::unique_lock<std::mutex> lock(model->run_mutex);
         model->run_cv.wait(lock, [model] { return !model->running; });
     }
-    if (model->model) speech_model_free(model->model);
-    model->model = nullptr;
-    delete model;
+    // Drop the owner reference; the handle and its speech_model are freed
+    // when the last retained caller releases (possibly after this returns).
+    handle_release(model);
     } catch (...) {
         // The handle may already be gone; never let an exception cross JNI.
     }
@@ -418,10 +447,13 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeCancel(JNIEnv *, jobject, jlong value) {
     try {
     auto * model = handle(value);
-    if (!model) return;
+    if (!handle_retain(model)) return;
     model->cancel.store(true, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(model->request_mutex);
-    if (model->request) speech_request_cancel(model->request);
+    {
+        std::lock_guard<std::mutex> lock(model->request_mutex);
+        if (model->request) speech_request_cancel(model->request);
+    }
+    handle_release(model);
     } catch (...) {
         // Cancellation is best effort.
     }
@@ -674,7 +706,10 @@ extern "C" JNIEXPORT jint JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeSampleRate(JNIEnv *, jobject, jlong value) {
     try {
         auto * model = handle(value);
-        return model ? model->sample_rate : 0;
+        if (!handle_retain(model)) return 0;
+        const int rate = model->sample_rate;
+        handle_release(model);
+        return rate;
     } catch (...) {
         return 0;
     }
@@ -684,7 +719,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobject, jlong value) {
     try {
         auto * model = handle(value);
-        if (!model) return env->NewStringUTF("");
+        if (!handle_retain(model)) return env->NewStringUTF("");
         std::string text = "arch=" + model->architecture;
         text += " stepsDefault=" + std::to_string(model->default_steps);
         text += " takesSteps=" + std::string(model->takes_steps ? "1" : "0");
@@ -694,6 +729,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobjec
         text += " takesCfgSpeaker=" + std::string(model->takes_cfg_speaker ? "1" : "0");
         text += " takesCfgVoiceCaption=" + std::string(model->takes_cfg_voice_caption ? "1" : "0");
         text += " infoKnown=" + std::string(model->info_known ? "1" : "0");
+        handle_release(model);
         return env->NewStringUTF(text.c_str());
     } catch (...) {
         return env->NewStringUTF("");
@@ -704,18 +740,42 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastTiming(JNIEnv * env, jobject, jlong value) {
     try {
         auto * model = handle(value);
-        if (!model) return env->NewStringUTF("");
-        std::lock_guard<std::mutex> lock(model->timing_mutex);
-        if (!model->last_timing_valid) return env->NewStringUTF("state=none");
-        const speech_timing & t = model->last_timing;
-        char buf[320];
-        snprintf(buf, sizeof(buf), "state=%s text=%.6f sampling=%.6f codec=%.6f firstAudio=%.6f tokens=%lld frames=%lld samples=%llu",
-                 model->last_timing_zero ? "zero" : "ok",
-                 t.text_seconds, t.sampling_seconds, t.codec_seconds, t.first_audio_seconds,
-                 (long long) t.tokens, (long long) t.frames, (unsigned long long) t.samples);
-        return env->NewStringUTF(buf);
+        if (!handle_retain(model)) return env->NewStringUTF("");
+        std::string result;
+        {
+            std::lock_guard<std::mutex> lock(model->timing_mutex);
+            if (!model->last_timing_valid) {
+                result = "state=none";
+            } else {
+                const speech_timing & tt = model->last_timing;
+                char buf[320];
+                snprintf(buf, sizeof(buf), "state=%s text=%.6f sampling=%.6f codec=%.6f firstAudio=%.6f tokens=%lld frames=%lld samples=%llu",
+                         model->last_timing_zero ? "zero" : "ok",
+                         tt.text_seconds, tt.sampling_seconds, tt.codec_seconds, tt.first_audio_seconds,
+                         (long long) tt.tokens, (long long) tt.frames, (unsigned long long) tt.samples);
+                result = buf;
+            }
+        }
+        handle_release(model);
+        return env->NewStringUTF(result.c_str());
     } catch (...) {
         return env->NewStringUTF("");
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeSetEnv(JNIEnv * env, jobject, jstring name_value, jstring value_value) {
+    try {
+        const std::string name = from_java(env, name_value);
+        if (name.empty()) return;
+        if (!value_value) {
+            unsetenv(name.c_str());
+            return;
+        }
+        const std::string value = from_java(env, value_value);
+        setenv(name.c_str(), value.c_str(), 1);
+    } catch (...) {
+        // Experiment control is best effort.
     }
 }
 
@@ -748,6 +808,14 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
         ggml_profile_snapshot prev = g_prev_profile_valid ? g_prev_profile : ggml_profile_snapshot{};
         g_prev_profile = cur;
         g_prev_profile_valid = true;
+        // Generation change (a reset happened) or non-monotonic counters make
+        //unsigned deltas underflow into garbage: fall back to a zero baseline
+        // (whole-current-values delta) instead of wrapping.
+        if ((g_prev_profile_valid && prev.generation != cur.generation) ||
+            cur.graphs < prev.graphs || cur.nodes < prev.nodes ||
+            cur.graph_wall_ns < prev.graph_wall_ns) {
+            prev = ggml_profile_snapshot{};
+        }
         const uint64_t d_graphs = cur.graphs - prev.graphs;
         const uint64_t d_nodes = cur.nodes - prev.nodes;
         const uint64_t d_wall = cur.graph_wall_ns - prev.graph_wall_ns;
@@ -770,15 +838,24 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
         // Derived (not directly measured): graph wall minus thread-0 node walls
         // approximates barrier/idle/launch overhead within the measured window.
         const uint64_t barrier_est = d_wall > sum_wall ? d_wall - sum_wall : 0;
+        const uint64_t d_plan = cur.plan_ns - prev.plan_ns;
         std::string text = "graphs=" + std::to_string(d_graphs) + " nodes=" + std::to_string(d_nodes) +
-                           " graphWallNs=" + std::to_string(d_wall) +
-                           " barrierEstNs=" + std::to_string(barrier_est);
+                           " graphWallNs=" + std::to_string(d_wall) + " planNs=" + std::to_string(d_plan) +
+                           " barrierEstNs=" + std::to_string(barrier_est) +
+                           " unit=ns res=1us";
+        for (int ph = 0; ph < 4; ph++) {
+            const uint64_t pw = cur.phases[ph].wall_ns - prev.phases[ph].wall_ns;
+            const uint64_t pt = cur.phases[ph].thread_ns - prev.phases[ph].thread_ns;
+            if (pw == 0 && pt == 0) continue;
+            text += "\nphase[" + std::to_string(ph) + "] t0WallNs=" + std::to_string(pw) +
+                    " threadSumNs=" + std::to_string(pt);
+        }
         const size_t shown = std::min<size_t>(ops.size(), 16);
         for (size_t i = 0; i < shown; i++) {
             const OpDelta & d = ops[i];
             char buf[256];
             snprintf(buf, sizeof(buf),
-                     "\n%s wallNs=%llu threadNs=%llu calls=%llu fused=%llu src0=%s dst=%s ne=[%lld,%lld,%lld,%lld]",
+                     "\n%s t0WallNs=%llu threadSumNs=%llu calls=%llu fused=%llu src0=%s dst=%s ne=[%lld,%lld,%lld,%lld]",
                      d.name, (unsigned long long) d.wall, (unsigned long long) d.thread,
                      (unsigned long long) d.calls, (unsigned long long) d.fused,
                      d.src0 >= 0 ? ggml_type_name((ggml_type) d.src0) : "-",
@@ -790,6 +867,16 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * e
     } catch (...) {
         return env->NewStringUTF("");
     }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeAcquire(JNIEnv *, jobject, jlong value) {
+    return handle_retain(handle(value)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeRelease(JNIEnv *, jobject, jlong value) {
+    handle_release(handle(value));
 }
 
 extern "C" JNIEXPORT jint JNICALL

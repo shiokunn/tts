@@ -119,6 +119,9 @@ object BenchmarkRunner {
         batteryTempProvider: () -> String = { "?" },
         ggmlProfile: Boolean = false,
         chainLongText: Boolean = false,
+        /** Experiments patch env controls (default off; restored after the run). */
+        mfFrontLoaded: Boolean = false,
+        codecCeiling: Int = 0,
     ): List<String> = withContext(Dispatchers.Default) {
         val text = if (use53) TEXT_53 else GREETING
         val tag = if (use53) "53字" else "17字"
@@ -128,6 +131,18 @@ object BenchmarkRunner {
         val speechEngine = engine as? SpeechCppIrodoriEngine
         if (chainLongText && speechEngine != null) {
             speechEngine.chainLongTextInOneRequest = true
+        }
+        if (speechEngine != null && SpeechCppNative.available) {
+            runCatching {
+                SpeechCppNative.nativeSetEnv(
+                    "IRODORI_MF_SCHEDULE",
+                    if (mfFrontLoaded) "frontloaded" else null,
+                )
+                SpeechCppNative.nativeSetEnv(
+                    "IRODORI_CODEC_CEILING",
+                    if (codecCeiling > 0) codecCeiling.toString() else null,
+                )
+            }
         }
         val profileOn = ggmlProfile && speechEngine != null && SpeechCppNative.available
         if (profileOn) {
@@ -198,6 +213,12 @@ object BenchmarkRunner {
                 runCatching { SpeechCppNative.nativeGgmlProfileSetEnabled(false) }
             }
             speechEngine?.chainLongTextInOneRequest = false
+            if (speechEngine != null && SpeechCppNative.available) {
+                runCatching {
+                    SpeechCppNative.nativeSetEnv("IRODORI_MF_SCHEDULE", null)
+                    SpeechCppNative.nativeSetEnv("IRODORI_CODEC_CEILING", null)
+                }
+            }
             clearBenchThreads(engine)
             engine.close()
         }

@@ -71,6 +71,13 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testStandardDebugUnitTest --stacktrace
 
+      - name: KV prefix planner tests (host C++)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -I app/src/main/cpp/jni \
+            app/src/test/native/llm_kv_prefix_test.cpp \
+            -o "$RUNNER_TEMP/llm_kv_prefix_test"
+          "$RUNNER_TEMP/llm_kv_prefix_test"
+
       - name: Build debug APK (standard)
         run: ./gradlew assembleStandardDebug --stacktrace
 

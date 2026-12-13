@@ -12,6 +12,7 @@
 #include "llama.h"
 #include "chat.h"
 #include "common.h"
+#include "llm_kv_prefix.h"
 
 #include <android/log.h>
 
@@ -254,14 +255,10 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
         // Optional KV prefix reuse (experiment, default OFF from Kotlin):
         // keep the longest common prefix with the previous prompt in KV
         // (seq_rm everything from the prefix end), decode only the suffix.
-        size_t prefix_reuse = 0;
-        if (reuse_prefix == JNI_TRUE && g_prev_prompt_valid) {
-            const size_t common = std::min(tokens.size(), g_prev_prompt_tokens.size());
-            while (prefix_reuse < common && tokens[prefix_reuse] == g_prev_prompt_tokens[prefix_reuse]) {
-                ++prefix_reuse;
-            }
-            if (prefix_reuse < 8) prefix_reuse = 0;
-        }
+        // The planner guarantees a non-empty suffix (last token always
+        // re-evaluated), so logits for generation always exist.
+        size_t prefix_reuse = llm_kv::reuse_start_index(
+            tokens, g_prev_prompt_tokens, g_prev_prompt_valid, reuse_prefix == JNI_TRUE);
         if (prefix_reuse > 0) {
             if (!llama_memory_seq_rm(llama_get_memory(g_ctx), 0,
                                      static_cast<llama_pos>(prefix_reuse), -1)) {
