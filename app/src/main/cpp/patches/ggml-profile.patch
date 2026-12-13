@@ -1,0 +1,172 @@
+diff --git a/include/ggml-cpu.h b/include/ggml-cpu.h
+index dc6453c..b4bfd0c 100644
+--- a/include/ggml-cpu.h
++++ b/include/ggml-cpu.h
+@@ -140,6 +140,35 @@ extern "C" {
+ 
+     GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cpu_reg(void);
+ 
++    // Opt-in per-op CPU profiling (local patch, default off). When enabled, every
++    // graph node on the CPU backend accumulates: calls and wall-clock ns measured
++    // by thread 0 around the node's compute (nodes are barrier-synchronized, so
++    // thread-0 wall approximates the node's wall time), thread-time ns summed
++    // over all participating threads (NOT wall time — never conflate the two),
++    // fused-op count, and the last-seen src0/dst tensor types and dst shape.
++    // When disabled the cost is one relaxed atomic load per node.
++    typedef struct ggml_profile_op_snapshot {
++        uint64_t calls;
++        uint64_t wall_ns;
++        uint64_t thread_ns;
++        uint64_t fused;
++        int32_t  src0_type;
++        int32_t  dst_type;
++        int64_t  ne[4];
++    } ggml_profile_op_snapshot;
++
++    typedef struct ggml_profile_snapshot {
++        uint64_t graphs;
++        uint64_t nodes;
++        uint64_t graph_wall_ns;
++        struct ggml_profile_op_snapshot ops[GGML_OP_COUNT];
++    } ggml_profile_snapshot;
++
++    GGML_BACKEND_API void ggml_profile_set_enabled(int enabled);
++    GGML_BACKEND_API int  ggml_profile_is_enabled(void);
++    GGML_BACKEND_API void ggml_profile_reset(void);
++    GGML_BACKEND_API void ggml_profile_get(struct ggml_profile_snapshot * out);
++
+     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);
+     GGML_BACKEND_API void ggml_cpu_fp32_to_i32 (const float *,     int32_t *, int64_t);
+     GGML_BACKEND_API void ggml_cpu_fp32_to_fp16(const float *, ggml_fp16_t *, int64_t);
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index e3e1f27..7f46492 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -203,6 +203,86 @@ typedef void * thread_ret_t;
+ 
+ typedef pthread_t ggml_thread_t;
+ 
++// Local patch: opt-in per-op profiling counters (see ggml-cpu.h). All counters
++// are atomic because every compute thread records its own segment duration;
++// wall_ns/calls are only updated by thread 0. Disabled by default.
++static atomic_int ggml_profile_enabled_flag = 0;
++
++typedef struct ggml_profile_op_counter {
++    atomic_ullong calls;
++    atomic_ullong wall_ns;
++    atomic_ullong thread_ns;
++    atomic_ullong fused;
++    atomic_int src0_type;
++    atomic_int dst_type;
++    atomic_llong ne[4];
++} ggml_profile_op_counter;
++
++static struct ggml_profile_op_counter ggml_profile_ops[GGML_OP_COUNT];
++static atomic_ullong ggml_profile_graphs;
++static atomic_ullong ggml_profile_nodes;
++static atomic_ullong ggml_profile_graph_wall_ns;
++
++static inline void ggml_profile_record_node(const struct ggml_tensor * node, uint64_t dt_ns, int ith, int n_fused) {
++    if (node->op < 0 || node->op >= GGML_OP_COUNT) {
++        return;
++    }
++    struct ggml_profile_op_counter * c = &ggml_profile_ops[node->op];
++    atomic_fetch_add_explicit(&c->thread_ns, dt_ns, memory_order_relaxed);
++    if (ith == 0) {
++        atomic_fetch_add_explicit(&c->calls, 1, memory_order_relaxed);
++        atomic_fetch_add_explicit(&c->wall_ns, dt_ns, memory_order_relaxed);
++        if (n_fused > 0) {
++            atomic_fetch_add_explicit(&c->fused, (uint64_t) n_fused, memory_order_relaxed);
++        }
++        atomic_store_explicit(&c->src0_type, node->src[0] ? (int) node->src[0]->type : -1, memory_order_relaxed);
++        atomic_store_explicit(&c->dst_type, (int) node->type, memory_order_relaxed);
++        for (int i = 0; i < 4; i++) {
++            atomic_store_explicit(&c->ne[i], node->ne[i], memory_order_relaxed);
++        }
++    }
++}
++
++void ggml_profile_set_enabled(int enabled) {
++    atomic_store_explicit(&ggml_profile_enabled_flag, enabled ? 1 : 0, memory_order_relaxed);
++}
++
++int ggml_profile_is_enabled(void) {
++    return atomic_load_explicit(&ggml_profile_enabled_flag, memory_order_relaxed);
++}
++
++void ggml_profile_reset(void) {
++    for (int i = 0; i < GGML_OP_COUNT; i++) {
++        atomic_store_explicit(&ggml_profile_ops[i].calls, 0, memory_order_relaxed);
++        atomic_store_explicit(&ggml_profile_ops[i].wall_ns, 0, memory_order_relaxed);
++        atomic_store_explicit(&ggml_profile_ops[i].thread_ns, 0, memory_order_relaxed);
++        atomic_store_explicit(&ggml_profile_ops[i].fused, 0, memory_order_relaxed);
++    }
++    atomic_store_explicit(&ggml_profile_graphs, 0, memory_order_relaxed);
++    atomic_store_explicit(&ggml_profile_nodes, 0, memory_order_relaxed);
++    atomic_store_explicit(&ggml_profile_graph_wall_ns, 0, memory_order_relaxed);
++}
++
++void ggml_profile_get(struct ggml_profile_snapshot * out) {
++    if (!out) {
++        return;
++    }
++    out->graphs = atomic_load_explicit(&ggml_profile_graphs, memory_order_relaxed);
++    out->nodes = atomic_load_explicit(&ggml_profile_nodes, memory_order_relaxed);
++    out->graph_wall_ns = atomic_load_explicit(&ggml_profile_graph_wall_ns, memory_order_relaxed);
++    for (int i = 0; i < GGML_OP_COUNT; i++) {
++        out->ops[i].calls = atomic_load_explicit(&ggml_profile_ops[i].calls, memory_order_relaxed);
++        out->ops[i].wall_ns = atomic_load_explicit(&ggml_profile_ops[i].wall_ns, memory_order_relaxed);
++        out->ops[i].thread_ns = atomic_load_explicit(&ggml_profile_ops[i].thread_ns, memory_order_relaxed);
++        out->ops[i].fused = atomic_load_explicit(&ggml_profile_ops[i].fused, memory_order_relaxed);
++        out->ops[i].src0_type = atomic_load_explicit(&ggml_profile_ops[i].src0_type, memory_order_relaxed);
++        out->ops[i].dst_type = atomic_load_explicit(&ggml_profile_ops[i].dst_type, memory_order_relaxed);
++        for (int j = 0; j < 4; j++) {
++            out->ops[i].ne[j] = atomic_load_explicit(&ggml_profile_ops[i].ne[j], memory_order_relaxed);
++        }
++    }
++}
++
+ #define GGML_THREADPOOL_N_THREADS_MASK (0xffffU)
+ #define GGML_THREADPOOL_N_THREADS_BITS (16)
+ 
+@@ -3168,12 +3248,17 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ 
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
++        const bool prof_node = atomic_load_explicit(&ggml_profile_enabled_flag, memory_order_relaxed) != 0;
++        const uint64_t prof_t0 = prof_node ? (uint64_t) ggml_time_us() : 0;
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+         if (n_fused > 0) {
+             node_n += n_fused;
+         } else {
+             ggml_compute_forward(&params, node);
+         }
++        if (prof_node) {
++            ggml_profile_record_node(node, ((uint64_t) ggml_time_us() - prof_t0) * 1000ULL, state->ith, n_fused);
++        }
+ 
+         if (state->ith == 0 && cplan->abort_callback &&
+                 cplan->abort_callback(cplan->abort_callback_data)) {
+@@ -3417,6 +3502,8 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+ }
+ 
+ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
++    const bool prof_graph = atomic_load_explicit(&ggml_profile_enabled_flag, memory_order_relaxed) != 0;
++    const uint64_t prof_t0 = prof_graph ? (uint64_t) ggml_time_us() : 0;
+     ggml_cpu_init();
+ 
+     GGML_ASSERT(cplan);
+@@ -3490,6 +3577,13 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+         ggml_threadpool_free(threadpool);
+     }
+ 
++    if (prof_graph) {
++        atomic_fetch_add_explicit(&ggml_profile_graphs, 1, memory_order_relaxed);
++        atomic_fetch_add_explicit(&ggml_profile_nodes, (uint64_t) cgraph->n_nodes, memory_order_relaxed);
++        atomic_fetch_add_explicit(&ggml_profile_graph_wall_ns,
++                                  ((uint64_t) ggml_time_us() - prof_t0) * 1000ULL, memory_order_relaxed);
++    }
++
+     return ret;
+ }
+ 

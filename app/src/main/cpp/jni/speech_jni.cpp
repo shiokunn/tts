@@ -2,6 +2,7 @@
 #include <android/log.h>
 
 #include <speech.h>
+#include <ggml-cpu.h>
 
 #include <algorithm>
 #include <atomic>
@@ -56,6 +57,7 @@ struct ModelHandle {
     std::mutex timing_mutex;
     speech_timing last_timing{};
     bool last_timing_valid = false;
+    bool last_timing_zero = false;
 
     std::mutex voice_mutex;
     std::unordered_map<std::string, std::string> voices;
@@ -460,6 +462,13 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         run_started = true;
     }
     model->cancel.store(false, std::memory_order_relaxed);
+    {
+        // Per-request timings: drop any previous call's values up front so a
+        // failed/unsupported call can never surface a stale timing later.
+        std::lock_guard<std::mutex> lock(model->timing_mutex);
+        model->last_timing_valid = false;
+        model->last_timing_zero = false;
+    }
 
     const std::string native_text = from_java(env, text);
     const std::string native_voice_caption = from_java(env, voice_caption);
@@ -633,6 +642,11 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
             std::lock_guard<std::mutex> lock(model->timing_mutex);
             model->last_timing = timing;
             model->last_timing_valid = true;
+            // Reported-but-all-zero (engine without instrumentation) is a
+            // distinct state from measured-zero stages; surface it as such.
+            model->last_timing_zero = timing.text_seconds == 0.0 &&
+                timing.sampling_seconds == 0.0 && timing.codec_seconds == 0.0 &&
+                timing.first_audio_seconds == 0.0;
         }
     }
     cleanup();
@@ -692,13 +706,87 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastTiming(JNIEnv * env, jobje
         auto * model = handle(value);
         if (!model) return env->NewStringUTF("");
         std::lock_guard<std::mutex> lock(model->timing_mutex);
-        if (!model->last_timing_valid) return env->NewStringUTF("");
+        if (!model->last_timing_valid) return env->NewStringUTF("state=none");
         const speech_timing & t = model->last_timing;
-        char buf[256];
-        snprintf(buf, sizeof(buf), "text=%.6f sampling=%.6f codec=%.6f firstAudio=%.6f tokens=%lld frames=%lld samples=%llu",
+        char buf[320];
+        snprintf(buf, sizeof(buf), "state=%s text=%.6f sampling=%.6f codec=%.6f firstAudio=%.6f tokens=%lld frames=%lld samples=%llu",
+                 model->last_timing_zero ? "zero" : "ok",
                  t.text_seconds, t.sampling_seconds, t.codec_seconds, t.first_audio_seconds,
                  (long long) t.tokens, (long long) t.frames, (unsigned long long) t.samples);
         return env->NewStringUTF(buf);
+    } catch (...) {
+        return env->NewStringUTF("");
+    }
+}
+
+namespace {
+// Previous ggml profile snapshot for delta computation (snapshot-to-snapshot).
+ggml_profile_snapshot g_prev_profile{};
+bool g_prev_profile_valid = false;
+std::mutex g_profile_mutex;
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSetEnabled(JNIEnv *, jobject, jint enabled) {
+    ggml_profile_set_enabled(enabled != 0 ? 1 : 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileReset(JNIEnv *, jobject) {
+    ggml_profile_reset();
+    std::lock_guard<std::mutex> lock(g_profile_mutex);
+    g_prev_profile = {};
+    g_prev_profile_valid = false;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * env, jobject) {
+    try {
+        ggml_profile_snapshot cur{};
+        ggml_profile_get(&cur);
+        std::lock_guard<std::mutex> lock(g_profile_mutex);
+        ggml_profile_snapshot prev = g_prev_profile_valid ? g_prev_profile : ggml_profile_snapshot{};
+        g_prev_profile = cur;
+        g_prev_profile_valid = true;
+        const uint64_t d_graphs = cur.graphs - prev.graphs;
+        const uint64_t d_nodes = cur.nodes - prev.nodes;
+        const uint64_t d_wall = cur.graph_wall_ns - prev.graph_wall_ns;
+        struct OpDelta { const char * name; uint64_t wall, thread, calls, fused; int src0, dst; int64_t ne[4]; };
+        std::vector<OpDelta> ops;
+        uint64_t sum_wall = 0;
+        for (int i = 0; i < GGML_OP_COUNT; i++) {
+            const uint64_t wall = cur.ops[i].wall_ns - prev.ops[i].wall_ns;
+            const uint64_t calls = cur.ops[i].calls - prev.ops[i].calls;
+            if (calls == 0 && wall == 0) continue;
+            sum_wall += wall;
+            OpDelta d{ggml_op_name((ggml_op) i), wall,
+                      cur.ops[i].thread_ns - prev.ops[i].thread_ns, calls,
+                      cur.ops[i].fused - prev.ops[i].fused,
+                      (int) cur.ops[i].src0_type, (int) cur.ops[i].dst_type, {}};
+            for (int j = 0; j < 4; j++) d.ne[j] = cur.ops[i].ne[j];
+            ops.push_back(d);
+        }
+        std::sort(ops.begin(), ops.end(), [](const OpDelta & a, const OpDelta & b) { return a.wall > b.wall; });
+        // Derived (not directly measured): graph wall minus thread-0 node walls
+        // approximates barrier/idle/launch overhead within the measured window.
+        const uint64_t barrier_est = d_wall > sum_wall ? d_wall - sum_wall : 0;
+        std::string text = "graphs=" + std::to_string(d_graphs) + " nodes=" + std::to_string(d_nodes) +
+                           " graphWallNs=" + std::to_string(d_wall) +
+                           " barrierEstNs=" + std::to_string(barrier_est);
+        const size_t shown = std::min<size_t>(ops.size(), 16);
+        for (size_t i = 0; i < shown; i++) {
+            const OpDelta & d = ops[i];
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     "\n%s wallNs=%llu threadNs=%llu calls=%llu fused=%llu src0=%s dst=%s ne=[%lld,%lld,%lld,%lld]",
+                     d.name, (unsigned long long) d.wall, (unsigned long long) d.thread,
+                     (unsigned long long) d.calls, (unsigned long long) d.fused,
+                     d.src0 >= 0 ? ggml_type_name((ggml_type) d.src0) : "-",
+                     d.dst >= 0 ? ggml_type_name((ggml_type) d.dst) : "-",
+                     (long long) d.ne[0], (long long) d.ne[1], (long long) d.ne[2], (long long) d.ne[3]);
+            text += buf;
+        }
+        return env->NewStringUTF(text.c_str());
     } catch (...) {
         return env->NewStringUTF("");
     }

@@ -213,6 +213,24 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     GlassButton(
+                        label = "17字を計測（ggmlプロファイル）",
+                        onClick = {
+                            run("ggmlProfile") {
+                                BenchmarkRunner.measureSpeech(
+                                    engine = container.engines.resolveNow(),
+                                    params = container.settings.state.value.toGenerationParams().copy(seed = 1),
+                                    use53 = false,
+                                    threads = threads,
+                                    warmRepeats = 1,
+                                    batteryTempProvider = { batteryTempC() },
+                                    ggmlProfile = true,
+                                )
+                            }
+                        },
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GlassButton(
                         label = "53字を計測（cold+warm）",
                         onClick = {
                             run("speech53") {

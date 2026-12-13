@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -65,6 +66,11 @@ data class SynthTimings(
     val directFirstAudioMs: Long = -1,
     val directTokens: Long = -1,
     val directFrames: Long = -1,
+    /** "ok" | "zero" | "none" — whether direct timings were reported at all. */
+    val directState: String = "none",
+    /** Time spent in failed/halved/cancelled attempts (excluded from stage aggregates). */
+    val failedMs: Long = 0,
+    val failedAttempts: Int = 0,
 ) {
     /** Native synthesis time excluding model load and reference preparation. */
     val synthMs: Long get() = segmentMs.sum()
@@ -77,15 +83,21 @@ data class SynthTimings(
         } else {
             ""
         }
+        // Partial: some stage reported exactly zero while others measured.
+        val partial = directState == "ok" &&
+            listOf(directTextMs, directSamplingMs, directCodecMs).any { it == 0L } &&
+            listOf(directTextMs, directSamplingMs, directCodecMs).any { it > 0L }
+        val directLabel = if (partial) "partial" else directState
         val direct = if (directTextMs >= 0) {
-            " direct[text=${ms(directTextMs)} samp=${ms(directSamplingMs)} " +
+            " direct[$directLabel text=${ms(directTextMs)} samp=${ms(directSamplingMs)} " +
                 "codec=${ms(directCodecMs)} first=${ms(directFirstAudioMs)} " +
                 "tok=$directTokens frames=$directFrames]"
         } else {
-            " direct[unavailable]"
+            " direct[$directLabel]"
         }
+        val failed = if (failedAttempts > 0) " failed=${failedMs}ms(x$failedAttempts)" else ""
         return "load=${loadMs}ms ref=${refPrepMs}ms firstAudioEst=${ms(firstAudioMs)} " +
-            "est[prep=${estPrepareMs}ms samp=${estSamplerMs}ms codec=${estCodecMs}ms]$steps$direct " +
+            "est[prep=${estPrepareMs}ms samp=${estSamplerMs}ms codec=${estCodecMs}ms]$steps$direct$failed " +
             "segs=${segmentMs.joinToString("+")}ms synth=$synthMs" +
             "ms total=${totalMs}ms rtf(synth)=$rtf"
     }
@@ -130,7 +142,18 @@ private class StageCollector(private val totalStartNanos: Long) {
         committed++
     }
 
+    // Failed-attempt time (rejected/halved/cancelled native calls), kept
+    // separate from successful-stage aggregates.
+    var failedMs = 0L
+    var failedAttempts = 0
+
+    fun recordFailure(box: SegBox, endNanos: Long) {
+        failedMs += (endNanos - box.startNanos).coerceAtLeast(0) / 1_000_000
+        failedAttempts++
+    }
+
     // Direct (in-library) totals over successful native calls; -1 = none yet.
+    var directState: String = "none"
     var directTextMs = -1L
     var directSamplingMs = -1L
     var directCodecMs = -1L
@@ -139,6 +162,7 @@ private class StageCollector(private val totalStartNanos: Long) {
     var directFrames = -1L
 
     fun addDirect(d: DirectTiming) {
+        if (directState == "none") directState = d.state
         fun add(cur: Long, v: Long) = if (cur < 0) v else cur + v
         directTextMs = add(directTextMs, d.textMs)
         directSamplingMs = add(directSamplingMs, d.samplingMs)
@@ -194,15 +218,26 @@ internal data class DirectTiming(
     val firstAudioMs: Long,
     val tokens: Long,
     val frames: Long,
+    /** "ok" | "zero" (reported all-zero) — "none" never reaches this type. */
+    val state: String = "ok",
 )
 
-/** Parses SpeechCppNative.nativeLastTiming output; null when absent/malformed. */
+/**
+ * Parses SpeechCppNative.nativeLastTiming output. Returns null for
+ * state=none (no timing reported for the last call — unsupported model or
+ * failed before timing fetch) and for malformed input, so stale/zero
+ * values are never silently treated as measurements. A reported all-zero
+ * result parses with state="zero" and is kept distinct from real zeros
+ * via that flag (stage-level partial zeros are derived in the summary).
+ */
 internal fun parseDirectTiming(raw: String): DirectTiming? {
     if (raw.isBlank()) return null
     val kv = raw.split(' ').mapNotNull { part ->
         val eq = part.indexOf('=')
         if (eq <= 0) null else part.substring(0, eq) to part.substring(eq + 1)
     }.toMap()
+    val state = kv["state"] ?: "ok"
+    if (state == "none") return null
     fun secs(key: String): Long? = kv[key]?.toDoubleOrNull()?.let { (it * 1000).toLong() }
     fun num(key: String): Long? = kv[key]?.toLongOrNull()
     return DirectTiming(
@@ -212,6 +247,7 @@ internal fun parseDirectTiming(raw: String): DirectTiming? {
         firstAudioMs = secs("firstAudio") ?: -1,
         tokens = num("tokens") ?: -1,
         frames = num("frames") ?: -1,
+        state = state,
     )
 }
 
@@ -230,6 +266,16 @@ class SpeechCppIrodoriEngine(
     /** DEBUG-ONLY (BenchmarkRunner): overrides load thread count; null = auto. */
     @Volatile
     var benchLoadThreads: Int? = null
+
+    /**
+     * EXPERIMENT (default OFF, benchmark-only): pass the whole text as one
+     * native request so speech.cpp's internal sentence-chaining (prefix/
+     * continuation planning) applies, instead of Kotlin 140-char segmentation.
+     * Oversize predictions still fall back through the existing -3 halving path.
+     * Quality/speed unmeasured — never enable in production blindly.
+     */
+    @Volatile
+    var chainLongTextInOneRequest: Boolean = false
     private val cacheDir = File(context.cacheDir, "speechcpp").apply { mkdirs() }
     private val generatedDir = File(context.filesDir, "generated").apply { mkdirs() }
 
@@ -298,7 +344,11 @@ class SpeechCppIrodoriEngine(
         // speech.cpp rejects a single request whose predicted speech exceeds 60 s,
         // so long prompts are synthesized in sentence-sized segments (all with the
         // same seed) and concatenated into one WAV.
-        val segments = TextSegmenter.split(request.text)
+        val segments = if (chainLongTextInOneRequest && request.text.length <= 4000) {
+            listOf(request.text)
+        } else {
+            TextSegmenter.split(request.text)
+        }
         try {
             onProgress(0.12f, "speech.cpp で音声を生成しています")
             segments.forEachIndexed { index, segment ->
@@ -343,6 +393,9 @@ class SpeechCppIrodoriEngine(
                 directFirstAudioMs = collector.directFirstAudioMs,
                 directTokens = collector.directTokens,
                 directFrames = collector.directFrames,
+                directState = collector.directState,
+                failedMs = collector.failedMs,
+                failedAttempts = collector.failedAttempts,
             )
             lastTimings = timings
             onProgress(1f, "完了")
@@ -379,16 +432,27 @@ class SpeechCppIrodoriEngine(
         if (current != 0L) SpeechCppNative.nativeCancel(current)
     }
 
-    @Synchronized
     override fun close() {
-        val current = handle
-        handle = 0L
-        loadEpoch++
-        modelInfo = ""
-        capabilities = null
+        // 1) Invalidate installs atomically with the epoch bump: a load that
+        //    finishes after this point sees the changed epoch inside the same
+        //    monitor and discards its handle instead of installing it.
+        val stale: Long
+        synchronized(this) {
+            loadEpoch++
+            stale = handle
+            handle = 0L
+            modelInfo = ""
+            capabilities = null
+        }
         onCapabilities?.invoke(null)
-        if (current != 0L) {
-            runCatching { SpeechCppNative.nativeUnloadModel(current) }
+        // 2) Wait out any in-flight synthesis: it holds synthesisMutex across
+        //    the native call, and the JNI handle pointer must not be freed
+        //    while a synthesize could still enter native code with it.
+        //    Never call close() from inside a synthesis coroutine (deadlock).
+        runBlocking { synthesisMutex.withLock { } }
+        // 3) Now no thread can be inside nativeSynthesize with `stale`.
+        if (stale != 0L) {
+            runCatching { SpeechCppNative.nativeUnloadModel(stale) }
         }
         cacheDir.deleteRecursively()
     }
@@ -454,6 +518,7 @@ class SpeechCppIrodoriEngine(
             callback = callback,
         )
         if (status == 1) {
+            collector?.recordFailure(box, System.nanoTime())
             if (!currentCoroutineContext().isActive) {
                 throw CancellationException("speech.cpp の生成をキャンセルしました")
             }
@@ -462,6 +527,7 @@ class SpeechCppIrodoriEngine(
             )
         }
         if (status != 0) {
+            collector?.recordFailure(box, System.nanoTime())
             // out_of_range (-3): predicted duration over the 60 s request limit.
             // Halve the segment and retry each half with the same seed.
             if (status == -3 && segment.length > 48) {
@@ -536,30 +602,29 @@ class SpeechCppIrodoriEngine(
                 }
                 value
             }
-            modelInfo = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
+            val infoText = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
                 .getOrDefault("")
-            val caps = parseModelCapabilities(modelInfo)
-            // A close() during the (blocking, uncancellable) native load
-            // bumped the epoch: this handle belongs to a replaced model and
-            // must be released instead of installed.
-            if (loadEpoch != epochAtLoadStart) {
-                SpeechCppNative.nativeUnloadModel(loaded)
-                error("モデル切替のため読み込みを破棄しました")
-            }
-            capabilities = caps
-            caps?.let { onCapabilities?.invoke(it) }
+            val caps = parseModelCapabilities(infoText)
+            // Epoch check, handle registration, and capabilities publication
+            // in ONE monitor hold: a concurrent close() either happened
+            // entirely before (epoch changed -> discard this load) or runs
+            // entirely after (it waits the synthesisMutex and unloads the
+            // handle installed here). No torn intermediate state.
             val installed = synchronized(this) {
-                if (handle != 0L) {
-                    false
-                } else {
+                if (loadEpoch == epochAtLoadStart && handle == 0L) {
                     handle = loaded
+                    modelInfo = infoText
+                    capabilities = caps
                     true
+                } else {
+                    false
                 }
             }
             if (!installed) {
                 SpeechCppNative.nativeUnloadModel(loaded)
                 error("エンジンが閉じられたためモデルを解放しました")
             }
+            caps?.let { onCapabilities?.invoke(it) }
             onProgress(0.07f, "モデルの準備ができました")
             loaded
         }
@@ -587,6 +652,7 @@ class SpeechCppIrodoriEngine(
         val key = pathDigest + "_" + file.lastModified() + "_" + file.length()
         val out = File(cacheDir, "refcache_$key.wav")
         if (isValidCachedWav(out)) {
+            out.setLastModified(System.currentTimeMillis()) // LRU touch
             pruneRefCache(except = out)
             return out
         }
@@ -594,18 +660,23 @@ class SpeechCppIrodoriEngine(
         val decoded = AudioPcm.decode(file)
         require(decoded.samples.isNotEmpty()) { "参照音声をPCMに変換できませんでした" }
         val tmp = File(cacheDir, "refcache_$key.wav.tmp-${System.nanoTime()}")
-        val writer = MonoWavWriter(tmp, decoded.sampleRate)
         try {
-            writer.write(decoded.samples)
-            writer.finish()
-        } catch (t: Throwable) {
-            writer.abort()
-            throw t
-        }
-        check(isValidCachedWav(tmp)) { "参照音声の変換結果が不正です" }
-        if (!tmp.renameTo(out)) {
-            tmp.copyTo(out, overwrite = true)
-            tmp.delete()
+            val writer = MonoWavWriter(tmp, decoded.sampleRate)
+            try {
+                writer.write(decoded.samples)
+                writer.finish()
+            } catch (t: Throwable) {
+                writer.abort()
+                throw t
+            }
+            check(isValidCachedWav(tmp)) { "参照音声の変換結果が不正です" }
+            if (!tmp.renameTo(out)) {
+                tmp.copyTo(out, overwrite = true)
+            }
+        } finally {
+            // On success the temp was renamed/copied away; on any failure
+            // path (including validation) it must not linger.
+            if (tmp.exists()) tmp.delete()
         }
         pruneRefCache(except = out)
         return out
@@ -629,13 +700,20 @@ class SpeechCppIrodoriEngine(
         }
     }.getOrDefault(false)
 
+    /**
+     * Strict bound: at most [REF_CACHE_KEEP] validated entries survive,
+     * with `except` (just used) always retained and the rest kept by
+     * recency (lastModified, refreshed on every hit). Orphaned temp files
+     * from interrupted writes are removed too.
+     */
     private fun pruneRefCache(except: File) {
         runCatching {
-            cacheDir.listFiles { f -> f.name.startsWith("refcache_") && f.name.endsWith(".wav") }
-                ?.sortedByDescending { it.lastModified() }
-                ?.drop(REF_CACHE_KEEP)
-                ?.filter { it.absolutePath != except.absolutePath }
-                ?.forEach { it.delete() }
+            val files = cacheDir.listFiles { f -> f.name.startsWith("refcache_") } ?: return
+            files.filter { it.name.contains(".tmp-") }.forEach { it.delete() }
+            val entries = files
+                .filter { it.name.endsWith(".wav") && it.absolutePath != except.absolutePath }
+                .sortedByDescending { it.lastModified() }
+            entries.drop(REF_CACHE_KEEP - 1).forEach { it.delete() }
         }
     }
 

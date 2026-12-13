@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -159,6 +160,7 @@ fun GlassSlider(
     modifier: Modifier = Modifier,
     steps: Int = 0,
     valueLabel: String? = null,
+    enabled: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -179,6 +181,7 @@ fun GlassSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
+            .then(if (enabled) Modifier else Modifier.alpha(0.38f))
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(
@@ -186,14 +189,17 @@ fun GlassSlider(
                     range = valueRange,
                     steps = steps,
                 )
-                setProgress { target ->
-                    latestOnValueChange(
-                        snapSliderValue(target, valueRange, steps),
-                    )
-                    true
+                if (enabled) {
+                    setProgress { target ->
+                        latestOnValueChange(
+                            snapSliderValue(target, valueRange, steps),
+                        )
+                        true
+                    }
                 }
             }
-            .pointerInput(valueRange.start, valueRange.endInclusive, steps) {
+            .pointerInput(enabled, valueRange.start, valueRange.endInclusive, steps) {
+                if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()

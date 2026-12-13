@@ -36,6 +36,8 @@ object LlmNative {
         maxTokens: Int,
         temperature: Float,
         callback: LlmTokenCallback?,
+        /** Experiment (default false): reuse the previous prompt's KV prefix. */
+        reusePrefix: Boolean = false,
     ): String
 
     external fun nativeCancel()

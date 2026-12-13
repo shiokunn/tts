@@ -117,12 +117,26 @@ object BenchmarkRunner {
         threads: Int? = null,
         warmRepeats: Int = 1,
         batteryTempProvider: () -> String = { "?" },
+        ggmlProfile: Boolean = false,
+        chainLongText: Boolean = false,
     ): List<String> = withContext(Dispatchers.Default) {
         val text = if (use53) TEXT_53 else GREETING
         val tag = if (use53) "53字" else "17字"
         val threadTag = if (threads != null) "t=$threads " else ""
         val lines = mutableListOf<String>()
         setBenchThreads(engine, threads)
+        val speechEngine = engine as? SpeechCppIrodoriEngine
+        if (chainLongText && speechEngine != null) {
+            speechEngine.chainLongTextInOneRequest = true
+        }
+        val profileOn = ggmlProfile && speechEngine != null && SpeechCppNative.available
+        if (profileOn) {
+            runCatching {
+                SpeechCppNative.nativeGgmlProfileSetEnabled(true)
+                SpeechCppNative.nativeGgmlProfileReset()
+                SpeechCppNative.nativeGgmlProfileSnapshot() // baseline (discarded)
+            }
+        }
         try {
             val warmTotals = mutableListOf<Long>()
             val runs = warmRepeats + 1
@@ -166,6 +180,12 @@ object BenchmarkRunner {
                         lines += "  model: ${engine.modelInfo}"
                     }
                 }
+                if (profileOn) {
+                    runCatching { SpeechCppNative.nativeGgmlProfileSnapshot() }
+                        .getOrDefault("")
+                        .lineSequence()
+                        .forEach { lines += "  ggml[$label]: $it" }
+                }
                 if (!cold) warmTotals += totalMs
             }
             if (warmTotals.size > 1) {
@@ -174,6 +194,10 @@ object BenchmarkRunner {
                     "max=${warmTotals.max()}ms n=${warmTotals.size}"
             }
         } finally {
+            if (profileOn) {
+                runCatching { SpeechCppNative.nativeGgmlProfileSetEnabled(false) }
+            }
+            speechEngine?.chainLongTextInOneRequest = false
             clearBenchThreads(engine)
             engine.close()
         }

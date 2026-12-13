@@ -774,10 +774,7 @@ private fun ParamSliderRow(
     onValueChange: (Float) -> Unit,
     enabled: Boolean = true,
 ) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(0.dp),
-        modifier = Modifier.then(if (enabled) Modifier else Modifier.alpha(0.38f)),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
                 Modifier.weight(1f),
@@ -804,10 +801,11 @@ private fun ParamSliderRow(
         }
         GlassSlider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = if (enabled) onValueChange else { _ -> },
+            onValueChange = onValueChange,
             valueRange = range,
             steps = steps,
             valueLabel = valueText,
+            enabled = enabled,
         )
     }
 }

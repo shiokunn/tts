@@ -15,6 +15,7 @@
 
 #include <android/log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -54,7 +55,15 @@ jstring to_java(JNIEnv * env, const std::string & value) {
     return env->NewStringUTF(value.c_str());
 }
 
+// Experiment (default OFF): KV prefix cache for reuse across chats on the
+// same loaded context. Stores the previous call's prompt tokens; a follow-up
+// call whose prompt shares a prefix only re-decodes the suffix.
+std::vector<llama_token> g_prev_prompt_tokens;
+bool g_prev_prompt_valid = false;
+
 void free_loaded_locked() {
+    g_prev_prompt_tokens.clear();
+    g_prev_prompt_valid = false;
     g_templates.reset();
     if (g_ctx) {
         llama_free(g_ctx);
@@ -186,7 +195,7 @@ Java_dev_irodori_tts_engine_LlmNative_nativeLastError(JNIEnv * env, jobject) {
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
     JNIEnv * env, jobject, jstring system_value, jstring user_value,
-    jint max_tokens, jfloat temperature, jobject callback) {
+    jint max_tokens, jfloat temperature, jobject callback, jboolean reuse_prefix) {
     std::string result;
     jobject callback_global = nullptr;
     jmethodID on_token = nullptr;
@@ -242,27 +251,50 @@ Java_dev_irodori_tts_engine_LlmNative_nativeGenerate(
             }
         }
 
-        llama_memory_clear(llama_get_memory(g_ctx), true);
+        // Optional KV prefix reuse (experiment, default OFF from Kotlin):
+        // keep the longest common prefix with the previous prompt in KV
+        // (seq_rm everything from the prefix end), decode only the suffix.
+        size_t prefix_reuse = 0;
+        if (reuse_prefix == JNI_TRUE && g_prev_prompt_valid) {
+            const size_t common = std::min(tokens.size(), g_prev_prompt_tokens.size());
+            while (prefix_reuse < common && tokens[prefix_reuse] == g_prev_prompt_tokens[prefix_reuse]) {
+                ++prefix_reuse;
+            }
+            if (prefix_reuse < 8) prefix_reuse = 0;
+        }
+        if (prefix_reuse > 0) {
+            if (!llama_memory_seq_rm(llama_get_memory(g_ctx), 0,
+                                     static_cast<llama_pos>(prefix_reuse), -1)) {
+                prefix_reuse = 0; // partial removal refused: fall back to a full clear
+                llama_memory_clear(llama_get_memory(g_ctx), true);
+            }
+        } else {
+            llama_memory_clear(llama_get_memory(g_ctx), true);
+        }
 
         // Prompt decode (single batch, logits only for the last token).
         {
-            llama_batch batch = llama_batch_init(static_cast<uint32_t>(tokens.size()), 0, 1);
-            batch.n_tokens = static_cast<int32_t>(tokens.size());
-            for (size_t i = 0; i < tokens.size(); ++i) {
-                batch.token[i] = tokens[i];
-                batch.pos[i] = static_cast<llama_pos>(i);
+            const size_t suffix = tokens.size() - prefix_reuse;
+            llama_batch batch = llama_batch_init(static_cast<uint32_t>(suffix), 0, 1);
+            batch.n_tokens = static_cast<int32_t>(suffix);
+            for (size_t i = 0; i < suffix; ++i) {
+                batch.token[i] = tokens[prefix_reuse + i];
+                batch.pos[i] = static_cast<llama_pos>(prefix_reuse + i);
                 batch.n_seq_id[i] = 1;
                 batch.seq_id[i][0] = 0;
-                batch.logits[i] = (i + 1 == tokens.size());
+                batch.logits[i] = (i + 1 == suffix);
             }
             const int ret = llama_decode(g_ctx, batch);
             llama_batch_free(batch);
             if (ret != 0) {
+                g_prev_prompt_valid = false;
                 g_last_status = kInternal;
                 g_last_error = "プロンプトの推論に失敗しました";
                 if (callback_global) env->DeleteGlobalRef(callback_global);
                 return to_java(env, result);
             }
+            g_prev_prompt_tokens = tokens;
+            g_prev_prompt_valid = true;
         }
 
         sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());

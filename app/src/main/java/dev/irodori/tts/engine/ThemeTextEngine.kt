@@ -28,6 +28,8 @@ class ThemeTextEngine(
         val extra: String,
         val autoTagGlobal: Boolean,
         val autoTagInline: Boolean,
+        /** Experiment (default OFF): reuse KV prefix across the multi-stage chats. */
+        val reuseKvPrefix: Boolean = false,
     )
 
     data class Result(
@@ -61,7 +63,7 @@ class ThemeTextEngine(
                     }
                 }
                 val draft = cleanup(
-                    chat(SYSTEM, draftPrompt(request), maxTokensFor(request.lengthLabel), 0.7f, draftCallback),
+                    chat(SYSTEM, draftPrompt(request), maxTokensFor(request.lengthLabel), 0.7f, draftCallback, request.reuseKvPrefix),
                 )
                 if (draft.isBlank()) {
                     throw IllegalStateException("文章を作成できませんでした")
@@ -70,7 +72,7 @@ class ThemeTextEngine(
                 var label: String? = null
                 if (request.autoTagGlobal) {
                     currentCoroutineContext().ensureActive()
-                    val raw = chat(SYSTEM, tagPrompt(draft), 48, 0.3f, null).trim()
+                    val raw = chat(SYSTEM, tagPrompt(draft), 48, 0.3f, null, request.reuseKvPrefix).trim()
                     label = globalTagLabels().firstOrNull { it == raw }
                 }
 
@@ -83,6 +85,7 @@ class ThemeTextEngine(
                         maxTokensFor(request.lengthLabel) + 200,
                         0.3f,
                         null,
+                        request.reuseKvPrefix,
                     )
                     validatedAnnotation(draft, annotated)?.let { text = it }
                 }
@@ -115,8 +118,9 @@ class ThemeTextEngine(
         maxTokens: Int,
         temperature: Float,
         callback: LlmTokenCallback?,
+        reusePrefix: Boolean = false,
     ): String {
-        val result = LlmNative.nativeGenerate(system, user, maxTokens, temperature, callback)
+        val result = LlmNative.nativeGenerate(system, user, maxTokens, temperature, callback, reusePrefix)
         return when (val status = LlmNative.nativeLastStatus()) {
             0 -> result
             1 -> throw CancellationException("generation cancelled")

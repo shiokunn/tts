@@ -41,33 +41,77 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
 endif()
 
 # speech.cpp is pinned as a submodule (including its ggml submodule).
-# Local patch (patches/speech-cpp-timing.patch): exposes speech.cpp's internal
-# per-request Stats (text/sampling/codec/first_audio stage timings) through a
-# public API, speech_result_timing(). Applied at configure time with git apply;
-# a reverse--check makes re-configure idempotent, and a clean submodule (CI)
-# always gets the forward apply. Deleting the patch + the block below fully
-# reverts to upstream behavior.
+# Local patches under patches/, applied at configure time with git apply:
+#   speech-cpp-timing.patch      - expose internal Stats via speech_result_timing()
+#   speech-cpp-experiments.patch - env-gated experiments (default OFF):
+#                                  IRODORI_MF_SCHEDULE=frontloaded, IRODORI_CODEC_CEILING=<int>
+#   ggml-profile.patch           - opt-in per-op CPU profiling counters in ggml-cpu
+# Application is idempotent (reverse--check), hash-pinned, and submodule-SHA-pinned:
+# a mismatch is a hard configure error. Bump patch+hash+pins together on upgrade.
+# Deleting the patches and this block fully reverts to upstream behavior.
 find_program(IRODORI_GIT_EXECUTABLE NAMES git)
-if (IRODORI_GIT_EXECUTABLE)
-    set(IRODORI_SPEECH_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/speech-cpp-timing.patch)
-    execute_process(
-        COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
-                apply --reverse --check ${IRODORI_SPEECH_PATCH}
-        RESULT_VARIABLE IRODORI_PATCH_REVERSE_CHECK
-        OUTPUT_QUIET ERROR_QUIET)
-    if (NOT IRODORI_PATCH_REVERSE_CHECK EQUAL 0)
-        execute_process(
-            COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
-                    apply ${IRODORI_SPEECH_PATCH}
-            RESULT_VARIABLE IRODORI_PATCH_APPLY
-            OUTPUT_VARIABLE IRODORI_PATCH_LOG
-            ERROR_VARIABLE IRODORI_PATCH_LOG)
-        if (NOT IRODORI_PATCH_APPLY EQUAL 0)
-            message(FATAL_ERROR "failed to apply ${IRODORI_SPEECH_PATCH}: ${IRODORI_PATCH_LOG}")
-        endif()
-        message(STATUS "applied local speech.cpp timing patch")
-    endif()
+if (NOT IRODORI_GIT_EXECUTABLE)
+    message(FATAL_ERROR "git is required to apply the local patches in patches/ to the pinned submodules; install git or remove the patches deliberately")
 endif()
+
+# iroodori_apply_patch(<patch-file> <expected-sha256> <target-dir> <expected-head-or-"">)
+function(iroodori_apply_patch patch_name patch_sha256 target_dir expected_head)
+    set(patch_file ${CMAKE_CURRENT_SOURCE_DIR}/patches/${patch_name})
+    file(SHA256 ${patch_file} patch_actual)
+    if (NOT patch_actual STREQUAL patch_sha256)
+        message(FATAL_ERROR "${patch_name} hash mismatch: expected ${patch_sha256}, got ${patch_actual}; regenerate the patch and update the pin deliberately")
+    endif()
+    if (NOT expected_head STREQUAL "")
+        execute_process(
+            COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} rev-parse HEAD
+            RESULT_VARIABLE head_rc
+            OUTPUT_VARIABLE head_sha
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if (head_rc EQUAL 0 AND NOT head_sha STREQUAL expected_head)
+            message(FATAL_ERROR "${target_dir} is at ${head_sha}, expected ${expected_head} for ${patch_name}; update the patch and pins together")
+        endif()
+    endif()
+    execute_process(
+        COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} apply --reverse --check ${patch_file}
+        RESULT_VARIABLE rev_check
+        OUTPUT_QUIET ERROR_QUIET)
+    if (rev_check EQUAL 0)
+        return()
+    endif()
+    execute_process(
+        COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} apply ${patch_file}
+        RESULT_VARIABLE apply_rc
+        OUTPUT_VARIABLE apply_log
+        ERROR_VARIABLE apply_log)
+    if (NOT apply_rc EQUAL 0)
+        # A concurrent configure (parallel flavor builds) may have applied it
+        # first: re-check before declaring failure.
+        execute_process(
+            COMMAND ${IRODORI_GIT_EXECUTABLE} -C ${target_dir} apply --reverse --check ${patch_file}
+            RESULT_VARIABLE rev_check2
+            OUTPUT_QUIET ERROR_QUIET)
+        if (NOT rev_check2 EQUAL 0)
+            message(FATAL_ERROR "failed to apply ${patch_file}: ${apply_log}")
+        endif()
+        message(STATUS "${patch_name} was applied by a concurrent configure")
+    else()
+        message(STATUS "applied local patch ${patch_name}")
+    endif()
+endfunction()
+
+iroodori_apply_patch(speech-cpp-timing.patch
+    "424e1060306f1e2519821b957ce5026f540a7df113c9400ecd938f66f54de344"
+    ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
+    "2ed21e9e53bf9fe734aecc1266b137e68783e7e4")
+iroodori_apply_patch(speech-cpp-experiments.patch
+    "9e093c7a717eba8feaa2753d4e4e5af84d9a5fb75c30efac4d08d19d153ac800"
+    ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp
+    "2ed21e9e53bf9fe734aecc1266b137e68783e7e4")
+iroodori_apply_patch(ggml-profile.patch
+    "749cdd58b6a9b41580421965bd0ab4c3be9e810093db1dec05a4a66e1747bb9b"
+    ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/ggml
+    "2e0321200c448d94b3528ff69e432125967a8430")
 add_subdirectory(speech.cpp EXCLUDE_FROM_ALL)
 
 add_library(irodori_speech SHARED
@@ -76,6 +120,7 @@ add_library(irodori_speech SHARED
 
 target_include_directories(irodori_speech PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/ggml/include
 )
 
 target_link_libraries(irodori_speech PRIVATE

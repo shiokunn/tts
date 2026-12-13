@@ -42,6 +42,18 @@ object SpeechCppNative {
 
     external fun nativeSampleRate(handle: Long): Int
 
+    /** Opt-in ggml per-op profiling (default off; one atomic load per node when off). */
+    external fun nativeGgmlProfileSetEnabled(enabled: Boolean)
+
+    external fun nativeGgmlProfileReset()
+
+    /**
+     * Delta ggml profile since the previous snapshot call: header line with
+     * graphs/nodes/graphWallNs/barrierEstNs (derived) plus top ops by wall time
+     * (wallNs = thread-0 node wall; threadNs = sum over threads, NOT wall).
+     */
+    external fun nativeGgmlProfileSnapshot(): String
+
     /** Model-kind facts from the file's own metadata, e.g. "arch=irodori-tts stepsDefault=4 takesCfgText=0". */
     external fun nativeModelInfo(handle: Long): String
 

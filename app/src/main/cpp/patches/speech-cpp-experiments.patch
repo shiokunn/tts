@@ -1,0 +1,61 @@
+diff --git a/src/families/irodori-tts/sampler.cpp b/src/families/irodori-tts/sampler.cpp
+index 77a460c..9c395fe 100644
+--- a/src/families/irodori-tts/sampler.cpp
++++ b/src/families/irodori-tts/sampler.cpp
+@@ -4,6 +4,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <random>
+ 
+ #include "error.h"
+@@ -195,7 +196,18 @@ Guidance Sampler::check(const Guidance & g, int steps, Present present) const {
+ }
+ 
+ std::vector<float> Sampler::schedule(int steps, float sway) const {
+-    if (dit_.meanflow()) return linspace(1.0f, 0.0f, (int64_t) steps + 1);
++    if (dit_.meanflow()) {
++        // Local experiment (default OFF): IRODORI_MF_SCHEDULE=frontloaded selects the
++        // CoreML runtime's 4-step front-loaded MeanFlow grid (intervals .125/.125/.25/.5)
++        // instead of equal linspace intervals. Quality/speed are unmeasured; do not
++        // enable in production without an on-device A/B.
++        if (steps == 4) {
++            if (const char * mode = std::getenv("IRODORI_MF_SCHEDULE")) {
++                if (std::string(mode) == "frontloaded") return {1.0f, 0.875f, 0.75f, 0.5f, 0.0f};
++            }
++        }
++        return linspace(1.0f, 0.0f, (int64_t) steps + 1);
++    }
+     // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32: a coefficient of 0 leaves each time
+     // as it is. RF then starts just short of pure noise.
+     std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
+diff --git a/src/families/irodori-tts/synthesizer.cpp b/src/families/irodori-tts/synthesizer.cpp
+index e5566d8..968a6ef 100644
+--- a/src/families/irodori-tts/synthesizer.cpp
++++ b/src/families/irodori-tts/synthesizer.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
++#include <cstdlib>
+ #include <stdexcept>
+ 
+ #include "error.h"
+@@ -76,7 +77,15 @@ int TailCut::flattening_point(const std::vector<float> & latent, int frames, int
+  * chunked codec differs by up to 7e-4 between chunkings and keeps a fixed schedule.
+  */
+ WindowRule Synthesizer::window_rule(int hop, int sample_rate, int margin) {
+-    return {12, 24, 48, margin, (double) hop / sample_rate, 0.1};
++    // Local experiment (default OFF): IRODORI_CODEC_CEILING=<int> overrides the
++    // decoder window ceiling (frames). Larger windows decode fewer margins but
++    // delay first audio and use more memory; unmeasured — experiment only.
++    int ceiling = 48;
++    if (const char * v = std::getenv("IRODORI_CODEC_CEILING")) {
++        const int parsed = std::atoi(v);
++        if (parsed >= 12 && parsed <= 384) ceiling = parsed;
++    }
++    return {12, 24, ceiling, margin, (double) hop / sample_rate, 0.1};
+ }
+ 
+ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend, std::optional<Attention> attention)
