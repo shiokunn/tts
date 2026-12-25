@@ -127,7 +127,12 @@ android {
 
     packaging {
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE.txt",
+                "META-INF/DEPENDENCIES",
+            )
         }
     }
 }
@@ -140,6 +145,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.animation:animation")
+
+    // Lightweight dictionary-based Japanese tokenizer for the STEP2 tag editor
+    // (Lucene kuromoji IPADIC, Apache-2.0). Loaded lazily only when STEP2 opens.
+    implementation("org.apache.lucene:lucene-analyzers-kuromoji:8.11.4")
 
     // Liquid glass (blur + tint) for cards, bottom bar and mini player.
     implementation("dev.chrisbanes.haze:haze:1.3.0")

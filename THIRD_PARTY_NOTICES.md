@@ -39,3 +39,16 @@ BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR P
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Apache Lucene (kuromoji Japanese tokenizer)
+
+- Components: `lucene-core`, `lucene-analyzers-common`, `lucene-analyzers-kuromoji` 8.11.4
+- Source: https://lucene.apache.org/
+- Copyright: The Apache Software Foundation
+- License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+- Bundled dictionary: IPADIC via Lucene's kuromoji module (see the Lucene/NOTICE files).
+
+## Other dependencies
+
+AndroidX / Jetpack Compose, Haze and Kotlin coroutines are licensed under Apache
+License 2.0. See the respective Maven artifacts for full license texts.
