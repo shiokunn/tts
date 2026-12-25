@@ -8,26 +8,34 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.irodori.tts.IrodoriApp
-import dev.irodori.tts.core.LlmModelState
 import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.AudioRecorder
+import dev.irodori.tts.core.CodecVariant
+import dev.irodori.tts.core.DraftSnapshot
 import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.GenerationOutcome
-import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.GenerationRequestMeta
 import dev.irodori.tts.core.HistoryEntry
+import dev.irodori.tts.core.IrodoriEngineVariant
+import dev.irodori.tts.core.LlmModelState
+import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.PlaybackItem
-import dev.irodori.tts.core.InlineTag
 import dev.irodori.tts.core.PlaybackState
+import dev.irodori.tts.core.TagDocument
+import dev.irodori.tts.core.TagEditState
+import dev.irodori.tts.core.TagImport
 import dev.irodori.tts.core.TagParser
+import dev.irodori.tts.core.TagPlacement
+import dev.irodori.tts.core.TagRebase
+import dev.irodori.tts.engine.TextSegmenter
+import dev.irodori.tts.core.TokenBoundaryHeuristic
+import dev.irodori.tts.core.TokenSpan
 import dev.irodori.tts.core.toPlaybackQueue
 import dev.irodori.tts.engine.EngineStatus
+import dev.irodori.tts.engine.JapaneseSegmenter
 import dev.irodori.tts.engine.SynthesisRequest
 import java.io.File
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +47,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 data class ReferenceAudio(
     val file: File,
@@ -55,11 +64,24 @@ data class GenerationResultUi(
     val isStub: Boolean,
     val durationMs: Long,
     val notes: List<String>,
+    val selectedEngineLabel: String = "",
+    val codecLabel: String = "Original",
 )
 
 data class GenerationUiState(
+    /** STEP1 prose; in STEP2/3 this is the immutable base body without editor tag markers. */
     val text: TextFieldValue = TextFieldValue(),
     val globalTags: List<String> = emptyList(),
+    val placements: List<TagPlacement> = emptyList(),
+    val step: Int = 1,
+    val tokens: List<TokenSpan> = emptyList(),
+    val tokenSource: String = "",
+    val tokenizing: Boolean = false,
+    val tokenError: String? = null,
+    val legacyUnsupportedTags: Boolean = false,
+    val tagsSkipped: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val voiceCaption: String = "",
     val styleCaption: String = "",
     val reference: ReferenceAudio? = null,
@@ -69,6 +91,7 @@ data class GenerationUiState(
     val progress: Float = 0f,
     val stage: String = "",
     val result: GenerationResultUi? = null,
+    val error: String? = null,
     val engine: EngineStatus = EngineStatus("", "", false, true),
 )
 
@@ -77,6 +100,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as IrodoriApp).container
     private val settings = container.settings
     private val history = container.history
+    private val draftStore = container.draft
     private val messages = container.messages
     private val player = container.player
     private val engines = container.engines
@@ -84,7 +108,28 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     private val packs = container.packs
     private val recorder = AudioRecorder(app)
 
-    private val _ui = MutableStateFlow(GenerationUiState(engine = engines.status.value))
+    private val initialDraft: DraftSnapshot = draftStore.load()
+    private var tagState: TagEditState = TagEditState.fromDocument(
+        TagDocument(
+            body = initialDraft.body,
+            globalTags = initialDraft.globalTags,
+            placements = initialDraft.placements,
+        ),
+    )
+
+    private val _ui = MutableStateFlow(
+        GenerationUiState(
+            text = TextFieldValue(initialDraft.body, TextRange(initialDraft.body.length)),
+            globalTags = initialDraft.globalTags,
+            placements = initialDraft.placements,
+            step = initialDraft.step,
+            voiceCaption = initialDraft.voiceCaption,
+            styleCaption = initialDraft.styleCaption,
+            legacyUnsupportedTags = initialDraft.legacyUnsupportedTags,
+            tagsSkipped = initialDraft.tagsSkipped,
+            engine = engines.status.value,
+        ),
+    )
     val ui: StateFlow<GenerationUiState> = _ui.asStateFlow()
 
     val playback: StateFlow<PlaybackState> = player.state
@@ -93,8 +138,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     val llmModelState: StateFlow<LlmModelState> = container.llmModels.state
 
     private var recordJob: Job? = null
+    private var tokenJob: Job? = null
     private var recordStartedAt = 0L
-    private var textFieldFocused = false
 
     init {
         viewModelScope.launch {
@@ -104,8 +149,11 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         // first tap does not pay the load cost; cancelled if the screen goes
         // away immediately.
         viewModelScope.launch {
-            kotlinx.coroutines.delay(600)
+            delay(600)
             engines.preloadActive()
+        }
+        if (initialDraft.step == 2) {
+            startTokenization(initialDraft.body)
         }
         // Generation is owned by the process-wide controller (see GenerationController)
         // so it survives this ViewModel; the screen only mirrors its state and reports
@@ -134,6 +182,12 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                             state.isRunning && startedNewJob -> null
                             else -> current.result
                         },
+                        error = when {
+                            startedNewJob && state.isRunning -> null
+                            state.isTerminal && state.errorMessage != null -> state.errorMessage
+                            state.isTerminal && state.cancelled -> null
+                            else -> current.error
+                        },
                     )
                 }
                 if (state.isTerminal && state.jobId != consumedJobId) {
@@ -148,177 +202,267 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ------------------------------------------------------------------ text inputs
+    // ------------------------------------------------------------------ draft persistence
+
+    private fun persistDraft() {
+        val state = _ui.value
+        draftStore.save(
+            DraftSnapshot(
+                step = state.step,
+                body = tagState.body,
+                globalTags = tagState.globalTags,
+                placements = tagState.placements,
+                voiceCaption = state.voiceCaption,
+                styleCaption = state.styleCaption,
+                legacyUnsupportedTags = state.legacyUnsupportedTags,
+                tagsSkipped = state.tagsSkipped,
+            ),
+        )
+    }
+
+    // ------------------------------------------------------------------ STEP1 prose input
 
     fun onTextChange(value: TextFieldValue) {
-        _ui.update { it.copy(text = value) }
+        val oldBody = tagState.body
+        val newBody = value.text
+        if (newBody != oldBody) {
+            val rebased = TagRebase.rebase(oldBody, newBody, tagState.placements)
+            // Prose editing is not part of the tag undo stack; keep tags (possibly flagged
+            // NEEDS_REVIEW) instead of restoring an old body on undo.
+            tagState = tagState.copy(
+                body = newBody,
+                placements = rebased,
+                undoStack = emptyList(),
+                redoStack = emptyList(),
+            )
+        }
+        _ui.update {
+            it.copy(
+                text = value,
+                placements = tagState.placements,
+                canUndo = tagState.canUndo,
+                canRedo = tagState.canRedo,
+                tagsSkipped = false,
+            )
+        }
+        persistDraft()
+        if (_ui.value.step == 2 && newBody != oldBody) {
+            startTokenization(newBody)
+        }
     }
 
     fun setVoiceCaption(value: String) {
         _ui.update { it.copy(voiceCaption = value) }
+        persistDraft()
     }
 
     fun setStyleCaption(value: String) {
         _ui.update { it.copy(styleCaption = value) }
+        persistDraft()
     }
 
-    fun setTextFieldFocused(focused: Boolean) {
-        textFieldFocused = focused
-    }
+    // ------------------------------------------------------------------ navigation
 
     /**
-     * Quick-tag buttons: insert at the caret when the editor is focused, otherwise append
-     * to the end so that tapping a chip before typing does not put the tag at position 0.
+     * STEP1 -> STEP2 first entry extracts pasted/typed tag syntax into placements while
+     * keeping all other prose characters untouched. Tags placed by the editor are never
+     * re-extracted. STEP3 can be reached directly via "タグを使わず進む".
      */
-    fun insertTagSnippet(snippet: String) {
-        if (!canEditInlineText()) return
-        if (textFieldFocused) {
-            appendSnippet(snippet)
-        } else {
-            appendAtEnd(snippet)
+    private fun prepareTagEditor() {
+        if (tagState.placements.isEmpty() && tagState.body.any { it == '[' || it == '<' }) {
+            val result = TagImport.extract(tagState.body)
+            if (result.placements.isNotEmpty() || result.body != tagState.body) {
+                tagState = TagEditState.fromDocument(
+                    TagDocument(result.body, tagState.globalTags, result.placements),
+                )
+                _ui.update { current ->
+                    current.copy(
+                        text = TextFieldValue(result.body, TextRange(result.body.length)),
+                        globalTags = tagState.globalTags,
+                        placements = tagState.placements,
+                        legacyUnsupportedTags = result.hasLegacyUnsupportedTags,
+                        canUndo = false,
+                        canRedo = false,
+                        tagsSkipped = false,
+                    )
+                }
+            }
         }
     }
 
-    fun insertScopedTag(openTag: String, closeTag: String) {
-        if (!canEditInlineText()) return
-        if (textFieldFocused) {
-            wrapSelection(openTag, closeTag)
-        } else {
-            appendAtEnd(openTag + closeTag, cursorFromEnd = closeTag.length)
+    fun goToStep(step: Int) {
+        val target = step.coerceIn(1, 3)
+        if (target == 2) prepareTagEditor()
+        _ui.update {
+            it.copy(
+                step = target,
+                tagsSkipped = if (target == 2) false else it.tagsSkipped,
+            )
+        }
+        if (target == 2) startTokenization(tagState.body)
+        persistDraft()
+    }
+
+    fun goBackStep(): Boolean {
+        val current = _ui.value.step
+        if (current <= 1) return false
+        goToStep(current - 1)
+        return true
+    }
+
+    fun skipTagsAndContinue() {
+        _ui.update { it.copy(step = 3, tagsSkipped = true) }
+        persistDraft()
+    }
+
+    fun ensureTokens() {
+        if (_ui.value.step == 2 && _ui.value.tokens.isEmpty() && tagState.body.isNotEmpty()) {
+            startTokenization(tagState.body)
         }
     }
 
-    /**
-     * Japanese IME composition must be committed before the editor text is replaced;
-     * otherwise the composing region and caret can be lost.
-     */
-    private fun canEditInlineText(): Boolean {
-        if (_ui.value.text.composition != null) {
-            messages.show("変換を確定してからタグを挿入してください")
+    private fun startTokenization(body: String) {
+        tokenJob?.cancel()
+        if (body.isEmpty()) {
+            _ui.update {
+                it.copy(
+                    tokens = emptyList(),
+                    tokenSource = "lucene",
+                    tokenizing = false,
+                    tokenError = null,
+                )
+            }
+            return
+        }
+        // Immediate fallback so the editor renders on the same frame; the dictionary
+        // tokenizer replaces it asynchronously.
+        _ui.update {
+            it.copy(
+                tokens = TokenBoundaryHeuristic.split(body),
+                tokenSource = "heuristic",
+                tokenizing = true,
+                tokenError = null,
+            )
+        }
+        tokenJob = viewModelScope.launch {
+            val outcome = withContext(Dispatchers.Default) { JapaneseSegmenter.tokenize(body) }
+            if (tagState.body != body) return@launch
+            _ui.update {
+                it.copy(
+                    tokens = outcome.tokens,
+                    tokenSource = outcome.source,
+                    tokenizing = false,
+                    tokenError = outcome.error,
+                )
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ STEP2 tag editing
+
+    private fun applyTagState(next: TagEditState) {
+        if (next === tagState) return
+        tagState = next
+        _ui.update {
+            it.copy(
+                globalTags = tagState.globalTags,
+                placements = tagState.placements,
+                canUndo = tagState.canUndo,
+                canRedo = tagState.canRedo,
+                tagsSkipped = false,
+            )
+        }
+        persistDraft()
+    }
+
+    fun addInlineTag(payload: String, offset: Int) {
+        val next = tagState.addInline(payload, offset)
+        if (next !== tagState) applyTagState(next)
+    }
+
+    /** Returns false (and shows a message) when the range is invalid or overlaps another scope. */
+    fun addScopeTag(name: String, start: Int, end: Int): Boolean {
+        if (start >= end) {
+            messages.show("開始と終了の範囲を選択してください")
             return false
         }
+        val conflict = tagState.findScopeConflict(start, end)
+        if (conflict != null) {
+            messages.show("スコープタグは重ねて配置できません（v1）。範囲を選び直してください。")
+            return false
+        }
+        val next = tagState.addScope(name, start, end)
+        if (next == null) {
+            messages.show("このスコープタグは配置できません")
+            return false
+        }
+        applyTagState(next)
+        return true
+    }
+
+    fun removePlacement(id: Long) {
+        applyTagState(tagState.remove(id))
+    }
+
+    fun moveInlinePlacement(id: Long, offset: Int) {
+        applyTagState(tagState.moveInline(id, offset))
+    }
+
+    fun updateScopeRange(id: Long, start: Int, end: Int): Boolean {
+        val conflict = tagState.findScopeConflict(start, end, ignoreId = id)
+        if (conflict != null || start >= end) {
+            messages.show("スコープ範囲が既存タグと重なるか無効です")
+            return false
+        }
+        val next = tagState.updateScope(id, start, end) ?: return false
+        applyTagState(next)
         return true
     }
 
     fun toggleGlobalTag(snippet: String) {
-        val normalized = TagParser.normalizeGlobalTag(snippet) ?: return
-        _ui.update {
-            if (normalized in it.globalTags) {
-                it.copy(globalTags = it.globalTags - normalized)
-            } else {
-                it.copy(globalTags = it.globalTags + normalized)
-            }
-        }
+        val next = tagState.toggleGlobal(snippet)
+        if (next !== tagState) applyTagState(next)
     }
 
     fun addGlobalTag(snippet: String) {
-        val normalized = TagParser.normalizeGlobalTag(snippet) ?: return
-        if (normalized in _ui.value.globalTags) return
-        _ui.update { it.copy(globalTags = it.globalTags + normalized) }
+        val next = tagState.addGlobal(snippet)
+        if (next !== tagState) applyTagState(next)
     }
 
     fun removeGlobalTag(snippet: String) {
-        _ui.update { it.copy(globalTags = it.globalTags - snippet) }
+        val normalized = TagParser.normalizeGlobalTag(snippet) ?: snippet
+        applyTagState(tagState.removeGlobal(normalized))
     }
 
-    fun removeInlineTag(tag: InlineTag) {
-        if (!canEditInlineText()) return
-        val current = _ui.value.text
-        // Two identically-labelled chips can be tapped in quick succession before the
-        // row recomposes. Resolve the occurrence against the current text so a stale
-        // range can never remove a neighbouring tag.
-        val currentTag = TagParser.parse(current.text).firstOrNull {
-            it.start == tag.start && it.end == tag.end && it.raw == tag.raw && it.scoped == tag.scoped
-        } ?: return
-        val next = TagParser.remove(current.text, currentTag)
-        if (next == current.text) return
-        val removed = current.text.length - next.length
-        val start = current.selection.start
-        val end = current.selection.end
-        fun adjusted(position: Int): Int = when {
-            currentTag.end <= position -> (position - removed).coerceIn(0, next.length)
-            currentTag.start >= position -> position.coerceIn(0, next.length)
-            else -> currentTag.start.coerceIn(0, next.length)
-        }
-        val newStart = adjusted(min(start, end))
-        val newEnd = adjusted(max(start, end))
-        _ui.update { it.copy(text = TextFieldValue(next, TextRange(newStart, newEnd))) }
+    fun undoTagEdit() {
+        applyTagState(tagState.undo())
     }
 
-    fun restoreFromHistory(entry: HistoryEntry): Boolean {
-        if (_ui.value.isGenerating) {
-            messages.show("生成中はパラメータを復元できません")
-            return false
-        }
-        _ui.update {
-            it.copy(
-                text = TextFieldValue(entry.text, TextRange(entry.text.length)),
-                globalTags = entry.globalTags,
-                voiceCaption = entry.voiceCaption,
-                styleCaption = entry.styleCaption,
-                result = null,
-            )
-        }
-        entry.generationParams?.let { params ->
-            settings.update {
-                it.copy(
-                    steps = params.steps,
-                    cfgText = params.cfgText,
-                    cfgVoice = params.cfgVoice,
-                    cfgStyle = params.cfgStyle,
-                    cfgTag = params.cfgTag,
-                    durationScale = params.durationScale,
-                    seed = params.seed,
-                    randomSeed = false,
-                )
-            }
-        }
-        val referenceNote = if (entry.referenceName != null) {
-            " 参照音声はファイルから再選択してください。"
-        } else {
-            ""
-        }
-        messages.show(
-            if (entry.generationParams != null) {
-                "履歴のテキスト・キャプション・生成設定を復元しました。$referenceNote"
-            } else {
-                "履歴のテキストとキャプションを復元しました。$referenceNote"
-            },
-        )
-        return true
+    fun redoTagEdit() {
+        applyTagState(tagState.redo())
     }
 
-    private fun appendAtEnd(snippet: String, cursorFromEnd: Int = 0) {
-        val current = _ui.value.text
-        val prefix = if (current.text.isNotEmpty() && !current.text.last().isWhitespace()) " " else ""
-        val next = current.text + prefix + snippet
-        val cursor = (next.length - cursorFromEnd).coerceIn(0, next.length)
-        _ui.update { it.copy(text = TextFieldValue(next, TextRange(cursor))) }
+    /** Final prompt according to the current skip-tags choice. */
+    fun composedPrompt(): String = if (_ui.value.tagsSkipped) {
+        tagState.body
+    } else {
+        tagState.document.composePrompt()
     }
 
-    fun appendSnippet(snippet: String) {
-        if (!canEditInlineText()) return
-        val current = _ui.value.text
-        val start = min(current.selection.start, current.selection.end)
-            .coerceIn(0, current.text.length)
-        val end = max(current.selection.start, current.selection.end)
-            .coerceIn(0, current.text.length)
-        val next = current.text.replaceRange(start, end, snippet)
-        _ui.update { it.copy(text = TextFieldValue(next, TextRange(start + snippet.length))) }
+    /** Body with inline/scope tags but without global prefix (stored in history for restore). */
+    fun composedBodyForHistory(): String = if (_ui.value.tagsSkipped) {
+        tagState.body
+    } else {
+        tagState.document.composeBody()
     }
 
-    fun wrapSelection(openTag: String, closeTag: String) {
-        if (!canEditInlineText()) return
-        val current = _ui.value.text
-        val start = min(current.selection.start, current.selection.end)
-            .coerceIn(0, current.text.length)
-        val end = max(current.selection.start, current.selection.end)
-            .coerceIn(0, current.text.length)
-        val selected = current.text.substring(start, end)
-        val inserted = openTag + selected + closeTag
-        val next = current.text.replaceRange(start, end, inserted)
-        val cursor = if (start == end) start + openTag.length else start + inserted.length
-        _ui.update { it.copy(text = TextFieldValue(next, TextRange(cursor))) }
+    fun previewSegments(prompt: String): List<String> = TextSegmenter.split(prompt)
+
+    fun previewTaggedPosition(placement: TagPlacement): String {
+        val body = tagState.body
+        val offset = placement.start.coerceIn(0, body.length)
+        val before = body.take(offset).count { it == '\n' || it == '。' || it == '！' || it == '？' }
+        return "${before + 2}文目付近"
     }
 
     // ------------------------------------------------------------------ reference audio
@@ -417,17 +561,124 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         messages.show("録音にはマイクの許可が必要です。設定から許可してください。")
     }
 
+    // ------------------------------------------------------------------ history restore
+
+    fun restoreFromHistory(entry: HistoryEntry): Boolean {
+        if (_ui.value.isGenerating) {
+            messages.show("生成中はパラメータを復元できません")
+            return false
+        }
+        // New entries carry bodyPrompt (prose without globals, with inline/scope markers).
+        // Legacy entries stored the raw text in `text`; import handles both losslessly.
+        val source = entry.bodyPrompt ?: entry.text
+        val imported = TagImport.extract(source)
+        tagState = TagEditState.fromDocument(
+            TagDocument(
+                body = imported.body,
+                globalTags = entry.globalTags,
+                placements = imported.placements,
+            ),
+        )
+        _ui.update {
+            it.copy(
+                step = 2,
+                text = TextFieldValue(imported.body, TextRange(imported.body.length)),
+                tokens = TokenBoundaryHeuristic.split(imported.body),
+                globalTags = entry.globalTags,
+                placements = imported.placements,
+                legacyUnsupportedTags = imported.hasLegacyUnsupportedTags,
+                tagsSkipped = false,
+                canUndo = false,
+                canRedo = false,
+                voiceCaption = entry.voiceCaption,
+                styleCaption = entry.styleCaption,
+                result = null,
+                error = null,
+            )
+        }
+        entry.generationParams?.let { params ->
+            settings.update {
+                it.copy(
+                    steps = params.steps,
+                    cfgText = params.cfgText,
+                    cfgVoice = params.cfgVoice,
+                    cfgStyle = params.cfgStyle,
+                    cfgTag = params.cfgTag,
+                    durationScale = params.durationScale,
+                    seed = params.seed,
+                    randomSeed = false,
+                )
+            }
+        }
+        startTokenization(imported.body)
+        persistDraft()
+        val referenceNote = if (entry.referenceName != null) {
+            " 参照音声はファイルから再選択してください。"
+        } else {
+            ""
+        }
+        messages.show(
+            if (entry.generationParams != null) {
+                "履歴のテキスト・キャプション・タグ・生成設定を復元しました。$referenceNote"
+            } else {
+                "履歴のテキスト・キャプション・タグを復元しました。$referenceNote"
+            },
+        )
+        return true
+    }
+
+    // ------------------------------------------------------------------ STEP3 settings helpers
+
+    private fun updateSettings(transform: (AppSettings) -> AppSettings) = settings.update(transform)
+
+    fun setEngineVariant(variant: IrodoriEngineVariant) = updateSettings { it.copy(engineVariant = variant) }
+
+    fun setCodecVariant(variant: CodecVariant) = updateSettings { it.copy(codecVariant = variant) }
+
+    fun setCodecUpQ8(enabled: Boolean) = updateSettings { it.copy(codecUpQ8 = enabled) }
+
+    fun setSteps(value: Int) = updateSettings { it.copy(steps = value.coerceIn(0, 40)) }
+
+    fun setCfgText(value: Float) = updateSettings { it.copy(cfgText = value.coerceIn(0f, 8f)) }
+
+    fun setCfgVoice(value: Float) = updateSettings { it.copy(cfgVoice = value.coerceIn(0f, 8f)) }
+
+    fun setCfgStyle(value: Float) = updateSettings { it.copy(cfgStyle = value.coerceIn(0f, 8f)) }
+
+    fun setCfgTag(value: Float) = updateSettings { it.copy(cfgTag = value.coerceIn(0f, 8f)) }
+
+    fun setDurationScale(value: Float) = updateSettings { it.copy(durationScale = value.coerceIn(0.5f, 2f)) }
+
+    fun setRandomSeed(enabled: Boolean) = updateSettings { it.copy(randomSeed = enabled) }
+
+    fun setSeed(value: Int) = updateSettings { it.copy(seed = value) }
+
+    fun resetParameters() = updateSettings {
+        it.copy(
+            steps = 0,
+            cfgText = 3.0f,
+            cfgVoice = 3.0f,
+            cfgStyle = 5.0f,
+            cfgTag = 5.0f,
+            durationScale = 1.0f,
+            randomSeed = true,
+        )
+    }
+
+    fun setEngineMode(mode: dev.irodori.tts.core.EngineMode) = updateSettings { it.copy(engineMode = mode) }
+
     // ------------------------------------------------------------------ generation
 
     fun generate() {
         if (_ui.value.isGenerating) return
         val state = _ui.value
-        val text = state.text.text.trim()
-        if (text.isEmpty()) {
+        val body = tagState.body
+        if (body.isBlank()) {
             messages.show("テキストを入力してください")
             return
         }
-        val promptText = TagParser.composePrompt(text, state.globalTags)
+        val promptText = composedPrompt()
+        val bodyPrompt = composedBodyForHistory()
         val snapshot = settings.state.value
         val params = snapshot.toGenerationParams().copy(
             seed = if (snapshot.randomSeed) Random.nextInt(0, Int.MAX_VALUE) else snapshot.seed,
@@ -439,19 +690,45 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
             referenceAudio = state.reference?.file,
             params = params,
         )
+        val fallbackReason = when {
+            state.engine.isStub && snapshot.engineVariant == IrodoriEngineVariant.DEFAULT ->
+                "Irodoriモデル未準備またはネイティブ未読込のため端末TTSへフォールバック"
+            state.engine.label.startsWith("ZONOS") ->
+                "EngineMode=${snapshot.engineMode.name} により ZONOS3-Mini を使用"
+            snapshot.engineVariant != IrodoriEngineVariant.DEFAULT ->
+                "高速化バリアント未搭載のため Default Irodori を使用"
+            snapshot.codecVariant != CodecVariant.ORIGINAL ->
+                "Codecバリアント未搭載のため Original を使用"
+            else -> ""
+        }
         player.stop()
+        _ui.update { it.copy(error = null) }
         generation.start(
             request = request,
             meta = GenerationRequestMeta(
-                text = text,
+                text = body,
                 referenceName = state.reference?.displayName,
-                globalTags = state.globalTags,
+                globalTags = if (state.tagsSkipped) emptyList() else tagState.globalTags,
+                bodyPrompt = bodyPrompt,
+                selectedEngineLabel = snapshot.engineVariant.label,
+                selectedCodecLabel = snapshot.codecVariant.label,
+                modelInfo = state.engine.label,
+                fallbackReason = fallbackReason,
             ),
         )
     }
 
     fun cancelGeneration() {
         generation.cancel()
+    }
+
+    fun dismissError() {
+        _ui.update { it.copy(error = null) }
+    }
+
+    fun retryWithoutReference() {
+        clearReference()
+        generate()
     }
 
     fun downloadModel(model: ModelPackDefaults.DownloadableModel) =
@@ -495,6 +772,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         isStub = isStub,
         durationMs = durationMs,
         notes = notes,
+        selectedEngineLabel = selectedEngineLabel,
+        codecLabel = codecLabel,
     )
 
     fun toggleResultPlayback() {
@@ -525,6 +804,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         recorder.release()
+        tokenJob?.cancel()
         // Generation is process-owned (GenerationController + foreground service):
         // closing this screen must not cancel it. The notification offers cancel.
         recordJob?.cancel()

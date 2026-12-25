@@ -3,6 +3,9 @@ package dev.irodori.tts.engine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import dev.irodori.tts.core.PlacementKind
+import dev.irodori.tts.core.TagDocument
+import dev.irodori.tts.core.TagPlacement
 import org.junit.Test
 
 class TextSegmenterTest {
@@ -64,6 +67,46 @@ class TextSegmenterTest {
             assertFalse(segment.trimEnd().endsWith("[soft breathy giggle"))
             assertFalse(segment.trimEnd().endsWith("[soft breathy"))
         }
+    }
+
+    @Test
+    fun scopeTagCrossing140CharBoundaryClosesAndReopensWithExactProse() {
+        val body = "あいうえお。".repeat(40) // 240 chars
+        val doc = TagDocument(
+            body = body,
+            placements = listOf(
+                TagPlacement(
+                    id = 1,
+                    kind = PlacementKind.SCOPE,
+                    payload = "whisper",
+                    start = 5,
+                    end = body.length - 5,
+                ),
+                TagPlacement(
+                    id = 2,
+                    kind = PlacementKind.INLINE,
+                    payload = "pause",
+                    start = 12,
+                    end = 12,
+                ),
+            ),
+        )
+        val prompt = doc.composePrompt()
+        val segments = TextSegmenter.split(prompt)
+        assertTrue("expected multiple segments, got ${segments.size}", segments.size > 1)
+        segments.dropLast(1).forEach { segment ->
+            assertTrue("open whisper at segment boundary: $segment", segment.endsWith("</whisper>"))
+        }
+        segments.drop(1).forEach { segment ->
+            assertTrue("scope not reopened: $segment", segment.startsWith("<whisper>"))
+        }
+        val stripped = segments.joinToString("")
+            .replace("<whisper>", "")
+            .replace("</whisper>", "")
+            .replace("[pause]", "")
+        assertEquals(body, stripped)
+        // Every segment still carries the inline tag exactly once in total.
+        assertEquals(1, segments.sumOf { Regex("\\[pause\\]").findAll(it).count() })
     }
 
     @Test

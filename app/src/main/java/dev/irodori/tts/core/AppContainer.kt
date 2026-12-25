@@ -13,9 +13,11 @@ class AppContainer(context: Context) {
     val llmModels = LlmModelManager(context)
     val themeText = ThemeTextEngine(llmModels)
     val history = HistoryRepository(context)
+    val draft = DraftStore(context)
+    val diagnostics = DiagnosticsLogStore(context)
     val player = AudioPlayer(context.applicationContext, messages)
     val engines = EngineProvider(context, settings, packs)
 
     /** Process-wide generation owner; survives any screen/ViewModel lifetime. */
-    val generation = GenerationController(context, engines, history)
+    val generation = GenerationController(context, engines, history, diagnostics)
 }

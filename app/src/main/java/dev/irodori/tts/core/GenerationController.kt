@@ -22,6 +22,12 @@ data class GenerationRequestMeta(
     val text: String,
     val referenceName: String?,
     val globalTags: List<String>,
+    /** Body with inline/scope tags serialized (without global prefix) for history restore. */
+    val bodyPrompt: String? = null,
+    val selectedEngineLabel: String = "",
+    val selectedCodecLabel: String = "Original",
+    val modelInfo: String = "",
+    val fallbackReason: String = "",
 )
 
 /** Terminal success payload shared by the screen and the completion notification. */
@@ -33,6 +39,8 @@ data class GenerationOutcome(
     val isStub: Boolean,
     val durationMs: Long,
     val notes: List<String>,
+    val selectedEngineLabel: String = "",
+    val codecLabel: String = "Original",
 )
 
 data class GenerationJobState(
@@ -60,6 +68,7 @@ class GenerationController(
     context: Context,
     private val engines: EngineProvider,
     private val history: HistoryRepository,
+    private val diagnostics: DiagnosticsLogStore,
 ) {
 
     private val appContext: Context = context.applicationContext
@@ -106,8 +115,26 @@ class GenerationController(
                     isStub = result.isStub,
                     globalTags = meta.globalTags,
                     generationParams = request.params,
+                    bodyPrompt = meta.bodyPrompt,
+                    selectedEngineLabel = meta.selectedEngineLabel,
+                    codecLabel = meta.selectedCodecLabel,
                 )
                 history.add(entry)
+                diagnostics.append(
+                    DiagnosticsEvent(
+                        kind = "generation.success",
+                        selectedEngine = meta.selectedEngineLabel,
+                        actualEngine = result.engineLabel,
+                        codec = meta.selectedCodecLabel,
+                        modelInfo = meta.modelInfo,
+                        params = request.params,
+                        timings = result.notes,
+                        rtf = DiagnosticsFormatter.extractRtf(result.notes),
+                        memory = ProcessMemory.summary(),
+                        fallbackReason = meta.fallbackReason,
+                        extra = listOf("duration_ms=${result.durationMs}", "stub=${result.isStub}"),
+                    ),
+                )
                 updateIfCurrent(jobId) {
                     it.copy(
                         isRunning = false,
@@ -121,21 +148,49 @@ class GenerationController(
                             isStub = result.isStub,
                             durationMs = result.durationMs,
                             notes = result.notes,
+                            selectedEngineLabel = meta.selectedEngineLabel,
+                            codecLabel = meta.selectedCodecLabel,
                         ),
                     )
                 }
             } catch (cancelled: CancellationException) {
+                diagnostics.append(
+                    DiagnosticsEvent(
+                        kind = "generation.cancelled",
+                        selectedEngine = meta.selectedEngineLabel,
+                        actualEngine = "cancelled",
+                        codec = meta.selectedCodecLabel,
+                        modelInfo = meta.modelInfo,
+                        params = request.params,
+                        memory = ProcessMemory.summary(),
+                        fallbackReason = meta.fallbackReason,
+                    ),
+                )
                 updateIfCurrent(jobId) {
                     it.copy(isRunning = false, progress = 0f, stage = "", cancelled = true)
                 }
                 throw cancelled
             } catch (t: Throwable) {
+                val message = t.message ?: "音声の生成に失敗しました"
+                diagnostics.append(
+                    DiagnosticsEvent(
+                        kind = "generation.error",
+                        selectedEngine = meta.selectedEngineLabel,
+                        actualEngine = "error",
+                        codec = meta.selectedCodecLabel,
+                        modelInfo = meta.modelInfo,
+                        params = request.params,
+                        memory = ProcessMemory.summary(),
+                        fallbackReason = meta.fallbackReason,
+                        error = "${t.javaClass.simpleName}: $message",
+                    ),
+                )
                 updateIfCurrent(jobId) {
                     it.copy(
                         isRunning = false,
                         progress = 0f,
                         stage = "",
-                        errorMessage = t.message ?: "音声の生成に失敗しました",
+                        errorMessage = message,
                     )
                 }
             }

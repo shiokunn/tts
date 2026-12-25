@@ -73,5 +73,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissPackError() = packs.dismissError()
 
+    /** Shareable plain-text diagnostics (no prose, captions or reference audio). */
+    fun diagnosticsLogText(): String = container.diagnostics.exportText()
+
     private fun update(transform: (AppSettings) -> AppSettings) = settings.update(transform)
 }

@@ -55,6 +55,12 @@ data class AppSettings(
     val seed: Int = 0,
     val randomSeed: Boolean = true,
     val engineMode: EngineMode = EngineMode.AUTO,
+    /** STEP3 生成構成: inference engine variant inside the Irodori path. */
+    val engineVariant: IrodoriEngineVariant = IrodoriEngineVariant.DEFAULT,
+    /** STEP3 生成構成: codec/decoder variant. */
+    val codecVariant: CodecVariant = CodecVariant.ORIGINAL,
+    /** Experimental independent option; default OFF and disabled until qualified. */
+    val codecUpQ8: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val packUrl: String = ModelPackDefaults.DEFAULT_URL,
     val packSha256: String = ModelPackDefaults.DEFAULT_SHA256,
@@ -97,6 +103,15 @@ class SettingsRepository(context: Context) {
         engineMode = runCatching {
             EngineMode.valueOf(prefs.getString(KEY_ENGINE_MODE, EngineMode.AUTO.name)!!)
         }.getOrDefault(EngineMode.AUTO),
+        engineVariant = runCatching {
+            IrodoriEngineVariant.valueOf(
+                prefs.getString(KEY_ENGINE_VARIANT, IrodoriEngineVariant.DEFAULT.name)!!,
+            )
+        }.getOrDefault(IrodoriEngineVariant.DEFAULT),
+        codecVariant = runCatching {
+            CodecVariant.valueOf(prefs.getString(KEY_CODEC_VARIANT, CodecVariant.ORIGINAL.name)!!)
+        }.getOrDefault(CodecVariant.ORIGINAL),
+        codecUpQ8 = prefs.getBoolean(KEY_CODEC_UP_Q8, false),
         themeMode = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)!!)
         }.getOrDefault(ThemeMode.SYSTEM),
@@ -123,6 +138,9 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_SEED, value.seed)
             .putBoolean(KEY_RANDOM_SEED, value.randomSeed)
             .putString(KEY_ENGINE_MODE, value.engineMode.name)
+            .putString(KEY_ENGINE_VARIANT, value.engineVariant.name)
+            .putString(KEY_CODEC_VARIANT, value.codecVariant.name)
+            .putBoolean(KEY_CODEC_UP_Q8, value.codecUpQ8)
             .putString(KEY_THEME_MODE, value.themeMode.name)
             .putString(KEY_PACK_URL, value.packUrl)
             .putString(KEY_PACK_SHA, value.packSha256)
@@ -140,6 +158,9 @@ class SettingsRepository(context: Context) {
         const val KEY_SEED = "seed"
         const val KEY_RANDOM_SEED = "random_seed"
         const val KEY_ENGINE_MODE = "engine_mode"
+        const val KEY_ENGINE_VARIANT = "engine_variant"
+        const val KEY_CODEC_VARIANT = "codec_variant"
+        const val KEY_CODEC_UP_Q8 = "codec_up_q8"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_PACK_URL = "pack_url"
         const val KEY_PACK_SHA = "pack_sha256"

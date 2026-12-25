@@ -1,6 +1,9 @@
 package dev.irodori.tts.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
 import dev.irodori.tts.ui.components.GlassChip
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -56,6 +59,15 @@ private data class ReleaseEntry(
 
 /** Newest first. Kept in-app (no network) so it works fully offline. */
 private val releaseEntries: List<ReleaseEntry> = listOf(
+    ReleaseEntry(
+        "v1.2.0",
+        listOf(
+            "文章入力 → タグ編集 → 音声生成設定の3ステップ画面に刷新",
+            "タグ編集で左右分割・長押しドラッグ配置・スコープ範囲選択・Undo/Redoに対応",
+            "生成構成（エンジン/Codec）の変更シートと詳細設定の折りたたみを追加（高速化バリアントは未対応のため無効表示）",
+            "アプリについて画面から個人データを含まない診断ログをTXT出力できるようにしました",
+        ),
+    ),
     ReleaseEntry(
         "v1.1.1",
         listOf(
@@ -403,7 +415,22 @@ fun AboutScreen(
     engine: EngineStatus,
     // DEBUG-ONLY entry point; remove together with BenchmarkScreen.
     onOpenBenchmark: () -> Unit = {},
+    diagnosticsLogText: () -> String = { "" },
 ) {
+    val context = LocalContext.current
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(diagnosticsLogText().toByteArray(Charsets.UTF_8))
+                } ?: error("no output stream")
+            }.isSuccess
+            exportMessage = if (ok) "ログを書き出しました" else "ログの書き出しに失敗しました"
+        }
+    }
     val speechVersion = remember {
         runCatching { SpeechCppNative.nativeVersion() }.getOrNull()?.takeIf { it.isNotBlank() }
     }
@@ -457,6 +484,35 @@ fun AboutScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "診断ログ")
+                    Text(
+                        text = "生成時の選択/実行エンジン・Codec・モデル情報・推論設定・各段階の時間・RTF・メモリ・フォールバック理由・エラーをTXTで書き出せます。本文・キャプション・参照音声などの個人的なデータは含みません。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GlassButton(
+                        label = "ログをTXTで書き出す",
+                        onClick = {
+                            exportLauncher.launch(
+                                "irodori-diagnostics-${System.currentTimeMillis()}.txt",
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    )
+                    exportMessage?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
                 }
             }
             item {

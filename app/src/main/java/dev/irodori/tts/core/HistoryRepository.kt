@@ -25,6 +25,10 @@ data class HistoryEntry(
     val isStub: Boolean,
     val globalTags: List<String> = emptyList(),
     val generationParams: GenerationParams? = null,
+    /** Body text with inline/scope tags serialized (no globals); used to restore STEP2 tags. */
+    val bodyPrompt: String? = null,
+    val selectedEngineLabel: String = "",
+    val codecLabel: String = "Original",
 )
 
 class HistoryRepository(private val context: Context) {
@@ -52,6 +56,9 @@ class HistoryRepository(private val context: Context) {
                     isStub = item.optBoolean("isStub"),
                     globalTags = item.optJSONArray("globalTags").toStringList(),
                     generationParams = item.optJSONObject("generationParams")?.toGenerationParams(),
+                    bodyPrompt = item.optString("bodyPrompt").takeIf { item.has("bodyPrompt") && it.isNotEmpty() },
+                    selectedEngineLabel = item.optString("selectedEngineLabel"),
+                    codecLabel = item.optString("codecLabel", "Original").ifBlank { "Original" },
                 )
             }
         }.getOrDefault(emptyList())
@@ -100,6 +107,9 @@ class HistoryRepository(private val context: Context) {
                         "globalTags",
                         JSONArray().apply { entry.globalTags.forEach { put(it) } },
                     )
+                    entry.bodyPrompt?.let { put("bodyPrompt", it) }
+                    put("selectedEngineLabel", entry.selectedEngineLabel)
+                    put("codecLabel", entry.codecLabel)
                     entry.generationParams?.let { params ->
                         put(
                             "generationParams",

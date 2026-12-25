@@ -589,6 +589,7 @@ fun SettingsScreen(
                 pack = pack,
                 engine = engine,
                 onOpenBenchmark = { showBenchmark = true },
+                diagnosticsLogText = vm::diagnosticsLogText,
             )
         }
     }
