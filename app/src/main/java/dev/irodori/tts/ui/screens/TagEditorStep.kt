@@ -839,6 +839,12 @@ fun TagEditorStep(
                                         modifier = Modifier.weight(1f),
                                     )
                                     GlassButton(
+                                        label = "やり直す",
+                                        enabled = ui.canRedo,
+                                        onClick = vm::redoTagEdit,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    GlassButton(
                                         label = "配置一覧",
                                         onClick = { showList = true },
                                         modifier = Modifier.weight(1f),

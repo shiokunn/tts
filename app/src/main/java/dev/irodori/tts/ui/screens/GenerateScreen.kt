@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -396,9 +397,24 @@ private fun InputStep(
                 }
             }
 
-            Column(
+            Box(
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                                MaterialTheme.colorScheme.background,
+                            ),
+                        ),
+                    )
+                    .padding(top = 24.dp),
+            ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = actionBarBottomPadding),
             ) {
@@ -434,6 +450,7 @@ private fun InputStep(
                         }
                     }
                 }
+            }
             }
         }
     }

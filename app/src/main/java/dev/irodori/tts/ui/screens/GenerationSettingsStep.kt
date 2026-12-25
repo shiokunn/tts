@@ -147,6 +147,16 @@ fun GenerationSettingsStep(
     var showConfigSheet by rememberSaveable { mutableStateOf(false) }
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
 
+    val resultHistoryId = ui.result?.historyId
+    LaunchedEffect(resultHistoryId) {
+        if (resultHistoryId != null) {
+            val resultIndex = 3 +
+                (if (ui.error != null) 1 else 0) +
+                (if (ui.isGenerating) 1 else 0)
+            listState.animateScrollToItem(resultIndex)
+        }
+    }
+
     val requestRecording = onRecord
 
     Scaffold(
@@ -533,9 +543,24 @@ fun GenerationSettingsStep(
             }
 
             // ---------------- pinned action bar ----------------
-            Column(
+            Box(
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                                MaterialTheme.colorScheme.background,
+                            ),
+                        ),
+                    )
+                    .padding(top = 28.dp),
+            ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = actionBarBottomPadding),
             ) {
@@ -586,6 +611,7 @@ fun GenerationSettingsStep(
                         onClick = onGenerate,
                     )
                 }
+            }
             }
         }
     }
