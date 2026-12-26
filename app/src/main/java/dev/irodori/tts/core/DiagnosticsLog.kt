@@ -1,14 +1,18 @@
 package dev.irodori.tts.core
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import dev.irodori.tts.BuildConfig
+import dev.irodori.tts.engine.AndroidHardware
 import java.io.File
 
 /** App-private append-only generation diagnostics; exported as plain text on demand. */
 class DiagnosticsLogStore(context: Context) {
 
-    private val dir = File(context.filesDir, "diagnostics")
+    private val appContext = context.applicationContext
+    private val dir = File(appContext.filesDir, "diagnostics")
     private val file = File(dir, "generation.log")
     private val lock = Any()
 
@@ -50,7 +54,57 @@ class DiagnosticsLogStore(context: Context) {
             if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else ""
         }.getOrDefault("")
         append("soc=").append(soc).append(" / hardware=").append(Build.HARDWARE).append('\n')
-        append("--- generation events ---\n")
+        append("abis=").append(Build.SUPPORTED_ABIS.joinToString(",")).append('\n')
+        append("cpu_cores=").append(Runtime.getRuntime().availableProcessors()).append('\n')
+        val hardware = runCatching { AndroidHardware.read() }.getOrNull()
+        if (hardware != null) {
+            if (hardware.cpuFeatures.isNotEmpty()) {
+                append("cpu_features=")
+                    .append(hardware.cpuFeatures.sorted().joinToString(","))
+                    .append('\n')
+            }
+            if (hardware.cpuParts.isNotEmpty()) {
+                append("cpu_parts=")
+                    .append(
+                        hardware.cpuParts.sorted()
+                            .joinToString(",") { "0x" + it.toString(16) },
+                    )
+                    .append('\n')
+            }
+        }
+        val memory = runCatching {
+            val manager = appContext.getSystemService(ActivityManager::class.java)
+            if (manager == null) {
+                null
+            } else {
+                ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+            }
+        }.getOrNull()
+        if (memory != null) {
+            append("ram_total_mb=").append(memory.totalMem / (1024L * 1024L)).append('\n')
+            append("ram_available_mb=").append(memory.availMem / (1024L * 1024L)).append('\n')
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val thermal = runCatching {
+                appContext.getSystemService(PowerManager::class.java)?.currentThermalStatus
+            }.getOrNull()
+            if (thermal != null) {
+                append("thermal_status=").append(thermalName(thermal))
+                    .append(" (").append(thermal).append(")\n")
+            }
+        }
+        append("--- events (generation / playback) ---\n")
+    }
+
+    private fun thermalName(status: Int): String = when (status) {
+        PowerManager.THERMAL_STATUS_NONE -> "none"
+        PowerManager.THERMAL_STATUS_LIGHT -> "light"
+        PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+        PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+        else -> "unknown"
     }
 
     companion object {

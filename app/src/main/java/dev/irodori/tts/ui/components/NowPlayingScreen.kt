@@ -288,7 +288,7 @@ fun NowPlayingScreen(
                             enabled = state.canSkip,
                             onClick = onPrevious,
                         )
-                        LargePlayButton(playing = state.playing, onToggle = onToggle)
+                        LargePlayButton(showPause = state.showsPause, onToggle = onToggle)
                         SkipButton(
                             icon = Icons.Rounded.SkipNext,
                             contentDescription = "次へ",
@@ -341,7 +341,7 @@ private fun SkipButton(
 }
 
 @Composable
-private fun LargePlayButton(playing: Boolean, onToggle: () -> Unit) {
+private fun LargePlayButton(showPause: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     Box(
@@ -374,16 +374,16 @@ private fun LargePlayButton(playing: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(
-            targetState = playing,
+            targetState = showPause,
             transitionSpec = {
                 (fadeIn(tween(180)) + scaleIn(initialScale = 0.6f)) togetherWith
                     (fadeOut(tween(140)) + scaleOut(targetScale = 0.6f))
             },
             label = "largePlayPause",
-        ) { isPlaying ->
+        ) { pauseVisible ->
             Icon(
-                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "一時停止" else "再生",
+                imageVector = if (pauseVisible) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (pauseVisible) "一時停止" else "再生",
                 modifier = Modifier.size(36.dp),
                 tint = scheme.onPrimary,
             )

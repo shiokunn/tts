@@ -33,6 +33,14 @@ object DiagnosticsFormatter {
     fun format(event: DiagnosticsEvent): String = buildString {
         append('[').append(timeFormat.get()?.format(Date(event.timestampMs)) ?: event.timestampMs).append("] ")
         append(event.kind).append('\n')
+        if (event.kind.startsWith("playback.")) {
+            // Playback diagnostics are lifecycle/timing events, not inference runs.
+            event.extra.forEach { append("  ").append(it).append('\n') }
+            event.error?.let {
+                append("  error=").append(it.replace('\n', ' ')).append('\n')
+            }
+            return@buildString
+        }
         append("  selected_engine=").append(event.selectedEngine.ifBlank { "?" }).append('\n')
         append("  actual_engine=").append(event.actualEngine.ifBlank { "?" }).append('\n')
         append("  codec=").append(event.codec.ifBlank { "?" }).append('\n')

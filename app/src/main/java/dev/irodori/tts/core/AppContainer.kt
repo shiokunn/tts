@@ -15,7 +15,7 @@ class AppContainer(context: Context) {
     val history = HistoryRepository(context)
     val draft = DraftStore(context)
     val diagnostics = DiagnosticsLogStore(context)
-    val player = AudioPlayer(context.applicationContext, messages)
+    val player = AudioPlayer(context.applicationContext, messages, diagnostics)
     val engines = EngineProvider(context, settings, packs)
 
     /** Process-wide generation owner; survives any screen/ViewModel lifetime. */

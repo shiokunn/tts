@@ -46,6 +46,7 @@ import dev.irodori.tts.vm.ReferenceAudio
 fun ReferenceAudioPanel(
     reference: ReferenceAudio?,
     referencePlaying: Boolean,
+    referenceShowPause: Boolean = referencePlaying,
     isRecording: Boolean,
     recordSeconds: Int,
     onPickAudio: () -> Unit,
@@ -140,10 +141,10 @@ fun ReferenceAudioPanel(
                         )
                     }
                     GlassIconButton(
-                        icon = if (referencePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (referencePlaying) "プレビューを一時停止" else "プレビューを再生",
+                        icon = if (referenceShowPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (referenceShowPause) "プレビューを一時停止" else "プレビューを再生",
                         onClick = onTogglePreview,
-                        active = referencePlaying,
+                        active = referenceShowPause,
                     )
                     Spacer(Modifier.width(6.dp))
                     GlassIconButton(

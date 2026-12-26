@@ -68,4 +68,49 @@ class DiagnosticsLogTest {
         assertTrue(DiagnosticsFormatter.extractRtf(notes) == "0.42")
         assertTrue(DiagnosticsFormatter.extractRtf(emptyList()) == "?")
     }
+
+    @Test
+    fun playbackLifecycleEventHasTimingsButNoProseOrFilePaths() {
+        val event = DiagnosticsEvent(
+            timestampMs = 1_700_000_000_000L,
+            kind = "playback.started",
+            selectedEngine = "",
+            actualEngine = "",
+            codec = "",
+            modelInfo = "",
+            extra = listOf(
+                "state=playing",
+                "queue_index=1/2",
+                "request_to_start_ms=42",
+                "prepared_to_start_ms=3",
+            ),
+        )
+        val text = DiagnosticsFormatter.format(event)
+        assertTrue(text.contains("playback.started"))
+        assertTrue(text.contains("state=playing"))
+        assertTrue(text.contains("request_to_start_ms=42"))
+        assertTrue(text.contains("prepared_to_start_ms=3"))
+        assertFalse(text.contains("selected_engine="))
+        assertFalse(text.contains("本文"))
+        assertFalse(text.contains(".wav"))
+    }
+
+    @Test
+    fun playbackErrorEventRecordsOnlyLifecycleError() {
+        val event = DiagnosticsEvent(
+            timestampMs = 1_700_000_000_000L,
+            kind = "playback.error",
+            selectedEngine = "",
+            actualEngine = "",
+            codec = "",
+            modelInfo = "",
+            error = "音声を再生できませんでした (1/-1004)",
+            extra = listOf("state=error"),
+        )
+        val text = DiagnosticsFormatter.format(event)
+        assertTrue(text.contains("playback.error"))
+        assertTrue(text.contains("state=error"))
+        assertTrue(text.contains("error=音声を再生できませんでした (1/-1004)"))
+        assertFalse(text.contains("本文"))
+    }
 }

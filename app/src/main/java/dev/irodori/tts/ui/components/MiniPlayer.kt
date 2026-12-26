@@ -183,12 +183,12 @@ fun MiniPlayer(
             }
         }
 
-        MiniPlayPauseButton(playing = state.playing, onToggle = onToggle)
+        MiniPlayPauseButton(showPause = state.showsPause, onToggle = onToggle)
     }
 }
 
 @Composable
-private fun MiniPlayPauseButton(playing: Boolean, onToggle: () -> Unit) {
+private fun MiniPlayPauseButton(showPause: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     Box(
@@ -219,16 +219,16 @@ private fun MiniPlayPauseButton(playing: Boolean, onToggle: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             AnimatedContent(
-                targetState = playing,
+                targetState = showPause,
                 transitionSpec = {
                     (fadeIn(tween(160)) + scaleIn(initialScale = 0.6f)) togetherWith
                         (fadeOut(tween(120)) + scaleOut(targetScale = 0.6f))
                 },
                 label = "miniPlayPause",
-            ) { isPlaying ->
+            ) { pauseVisible ->
                 Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "一時停止" else "再生",
+                    imageVector = if (pauseVisible) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (pauseVisible) "一時停止" else "再生",
                     modifier = Modifier.size(21.dp),
                     tint = scheme.onPrimary,
                 )

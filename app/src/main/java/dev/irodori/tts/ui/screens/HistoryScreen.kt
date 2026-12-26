@@ -95,6 +95,9 @@ fun HistoryScreen(
     val isPlaying by remember(vm) {
         vm.playback.map { it.playing }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
+    val showsPause by remember(vm) {
+        vm.playback.map { it.showsPause }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.playback.value.showsPause)
     var confirmClear by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<HistoryEntry?>(null) }
     var menuEntry by remember { mutableStateOf<HistoryEntry?>(null) }
@@ -205,6 +208,7 @@ fun HistoryScreen(
                     HistoryCard(
                         entry = entry,
                         playing = isPlaying && currentTag == entry.id,
+                        showPause = showsPause && currentTag == entry.id,
                         current = currentTag == entry.id,
                         playback = vm.playback,
                         onPlay = { vm.togglePlayback(entry) },
@@ -239,8 +243,8 @@ fun HistoryScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 HistoryMenuAction(
-                    icon = if (isPlaying && currentTag == entry.id) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    title = if (isPlaying && currentTag == entry.id) "一時停止" else "再生",
+                    icon = if (showsPause && currentTag == entry.id) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    title = if (showsPause && currentTag == entry.id) "一時停止" else "再生",
                     subtitle = "この音声を再生します",
                     onClick = {
                         vm.togglePlayback(entry)
@@ -367,6 +371,7 @@ private fun HistoryMenuAction(
 private fun HistoryCard(
     entry: HistoryEntry,
     playing: Boolean,
+    showPause: Boolean,
     current: Boolean,
     playback: kotlinx.coroutines.flow.StateFlow<PlaybackState>,
     onPlay: () -> Unit,
@@ -451,10 +456,10 @@ private fun HistoryCard(
             Column(horizontalAlignment = Alignment.End) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(
-                        icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playing) "一時停止" else "再生",
+                        icon = if (showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (showPause) "一時停止" else "再生",
                         onClick = onPlay,
-                        active = playing,
+                        active = showPause,
                     )
                     GlassIconButton(
                         icon = Icons.Rounded.MoreVert,

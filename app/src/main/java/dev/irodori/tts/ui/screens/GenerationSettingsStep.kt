@@ -117,6 +117,7 @@ fun GenerationSettingsStep(
     vm: GenerationViewModel,
     playbackTag: String?,
     isPlaying: Boolean,
+    showsPause: Boolean,
     bottomContentPadding: Dp,
     imeVisible: Boolean,
     onBack: () -> Unit,
@@ -262,6 +263,8 @@ fun GenerationSettingsStep(
                                 else -> ReferenceAudioPanel(
                                     reference = ui.reference,
                                     referencePlaying = isPlaying &&
+                                        playbackTag == GenerationViewModel.TAG_REFERENCE,
+                                    referenceShowPause = showsPause &&
                                         playbackTag == GenerationViewModel.TAG_REFERENCE,
                                     isRecording = ui.isRecording,
                                     recordSeconds = ui.recordSeconds,
@@ -429,7 +432,7 @@ fun GenerationSettingsStep(
                 val result = ui.result
                 if (result != null) {
                     item {
-                        val resultPlaying = isPlaying && playbackTag == result.historyId
+                        val resultShowPause = showsPause && playbackTag == result.historyId
                         val resultProgressFlow = remember(vm, result.historyId) {
                             vm.playback
                                 .map { state ->
@@ -479,8 +482,8 @@ fun GenerationSettingsStep(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 GlassButton(
-                                    label = if (resultPlaying) "一時停止" else "再生",
-                                    icon = if (resultPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    label = if (resultShowPause) "一時停止" else "再生",
+                                    icon = if (resultShowPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     accent = true,
                                     onClick = vm::toggleResultPlayback,
                                     modifier = Modifier.weight(1f),

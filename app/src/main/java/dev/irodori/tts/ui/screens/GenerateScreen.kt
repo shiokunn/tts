@@ -92,6 +92,9 @@ fun GenerateScreen(
     val isPlaying by remember(vm) {
         vm.playback.map { it.playing }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playback.value.playing)
+    val showsPause by remember(vm) {
+        vm.playback.map { it.showsPause }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.playback.value.showsPause)
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
 
@@ -166,6 +169,7 @@ fun GenerateScreen(
                 vm = vm,
                 playbackTag = playbackTag,
                 isPlaying = isPlaying,
+                showsPause = showsPause,
                 bottomContentPadding = bottomContentPadding,
                 imeVisible = imeVisible,
                 onBack = { vm.goToStep(2) },
