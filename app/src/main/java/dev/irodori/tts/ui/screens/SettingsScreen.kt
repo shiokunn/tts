@@ -282,6 +282,7 @@ fun SettingsScreen(
                                     stepsDraft.toIntOrNull()?.let { vm.setSteps(it) }
                                 },
                                 modifier = Modifier.width(76.dp),
+                                placeholder = if (stepsDraft.isBlank()) "自動" else "",
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 onFocusChanged = { focused ->
@@ -757,6 +758,9 @@ private fun PackHint(text: String) {
         text = text,
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+        maxLines = 4,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 

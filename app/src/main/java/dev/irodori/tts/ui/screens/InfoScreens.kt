@@ -490,7 +490,7 @@ fun AboutScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionTitle(title = "診断ログ")
                     Text(
-                        text = "生成時の選択/実行エンジン・Codec・モデル情報・推論設定・各段階の時間・RTF・メモリ・フォールバック理由・エラーをTXTで書き出せます。本文・キャプション・参照音声などの個人的なデータは含みません。",
+                        text = "生成時の選択/実行エンジン・Codec・モデル情報・推論設定・各段階の時間・RTF・メモリ・フォールバック理由・エラーと、再生の状態遷移・音声フォーカス・準備/開始/シーク時間をTXTで書き出せます。本文・キャプション・参照音声・ファイルパスなどの個人的なデータは含みません。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

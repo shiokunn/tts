@@ -22,14 +22,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,20 +82,44 @@ fun BenchmarkScreen(onBack: () -> Unit) {
         return if (t == Int.MIN_VALUE) "?" else "%.1f".format(t / 10.0)
     }
 
+    var confirmRun by remember { mutableStateOf<(() -> Unit)?>(null) }
+
     fun run(label: String, block: suspend () -> List<String>) {
         if (running) return
         running = true
+        results = emptyList()
         val tempBefore = batteryTempC()
         job = scope.launch {
             try {
                 val lines = block()
                 results = results + lines + "battery: ${tempBefore}°C -> ${batteryTempC()}°C ($label)"
             } catch (cancelled: CancellationException) {
-                results = results + "$label: キャンセル"
+                // An interrupted run is reported as invalid, never as a successful result.
+                results = results + "$label: 無効（キャンセル）"
             } catch (failure: Exception) {
                 results = results + "$label: 失敗 ${failure.message ?: failure.javaClass.simpleName}"
             } finally {
                 running = false
+            }
+        }
+    }
+
+    fun requestRun(label: String, block: suspend () -> List<String>) {
+        if (running) return
+        confirmRun = { run(label, block) }
+    }
+
+    fun cancelRun() {
+        job?.cancel()
+        container.engines.cancelActive()
+    }
+
+    val isRunningNow by rememberUpdatedState(running)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isRunningNow) {
+                job?.cancel()
+                container.engines.cancelActive()
             }
         }
     }
@@ -149,9 +176,49 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                             )
                         }
                     }
+                    Text(
+                        text = "固定の日本語文章を、現在のエンジンと生成設定（シード固定）で合成して時間を表示します。実行中は高負荷・発熱し、完了まで数十秒から数分かかる場合があります。計測は設定を変更せず、途中でキャンセルした結果は無効として扱います。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (running) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
+                        GlassButton(
+                            label = "キャンセル",
+                            onClick = ::cancelRun,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
+                }
+            }
+
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionLabel("簡易ベンチマーク")
+                    GlassButton(
+                        label = "固定17字を1回計測（現在の設定）",
+                        onClick = {
+                            requestRun("simpleSpeech") {
+                                BenchmarkRunner.measureSpeech(
+                                    engine = container.engines.resolveNow(),
+                                    params = container.settings.state.value.toGenerationParams()
+                                        .copy(seed = 1),
+                                    use53 = false,
+                                    threads = threads,
+                                    warmRepeats = 0,
+                                    batteryTempProvider = { batteryTempC() },
+                                )
+                            }
+                        },
+                        enabled = !running,
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "詳しい比較用の計測は以下に残しています。計測前に内容を確認し、実行中は上部の「キャンセル」で中止できます。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -161,7 +228,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "LLM KV比較（正当性）",
                         onClick = {
-                            run("llmKv") {
+                            requestRun("llmKv") {
                                 BenchmarkRunner.measureLlmKvCompare(
                                     container.llmModels,
                                     container.themeText,
@@ -175,7 +242,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "LLMを計測",
                         onClick = {
-                            run("LLM") {
+                            requestRun("LLM") {
                                 BenchmarkRunner.measureLlm(
                                     container.llmModels,
                                     container.themeText,
@@ -196,7 +263,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "17字を計測（cold+warm×3）",
                         onClick = {
-                            run("speech17") {
+                            requestRun("speech17") {
                                 BenchmarkRunner.measureSpeech(
                                     engine = container.engines.resolveNow(),
                                     params = container.settings.state.value.toGenerationParams().copy(seed = 1),
@@ -213,7 +280,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "stepsスイープ（0/4/8/12/18・17字）",
                         onClick = {
-                            run("stepsSweep") {
+                            requestRun("stepsSweep") {
                                 BenchmarkRunner.measureStepsSweep(
                                     engine = container.engines.resolveNow(),
                                     baseParams = container.settings.state.value.toGenerationParams(),
@@ -229,7 +296,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "17字を計測（ggmlプロファイル）",
                         onClick = {
-                            run("ggmlProfile") {
+                            requestRun("ggmlProfile") {
                                 BenchmarkRunner.measureSpeech(
                                     engine = container.engines.resolveNow(),
                                     params = container.settings.state.value.toGenerationParams().copy(seed = 1),
@@ -247,7 +314,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                     GlassButton(
                         label = "53字を計測（cold+warm）",
                         onClick = {
-                            run("speech53") {
+                            requestRun("speech53") {
                                 BenchmarkRunner.measureSpeech(
                                     engine = container.engines.resolveNow(),
                                     params = container.settings.state.value.toGenerationParams().copy(seed = 1),
@@ -287,16 +354,38 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                             enabled = !running,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (running) {
-                            GlassButton(
-                                label = "キャンセル",
-                                onClick = { job?.cancel() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
                     }
                 }
             }
         }
+    }
+
+    confirmRun?.let { start ->
+        AlertDialog(
+            onDismissRequest = { confirmRun = null },
+            title = { Text("計測を実行しますか？") },
+            text = {
+                Text(
+                    "固定の日本語文章を現在のエンジンと設定で合成します。実行中は端末が高負荷・発熱し、他のアプリの音声が止まる場合があります。設定は自動変更されません。途中でキャンセルした計測は無効になります。",
+                )
+            },
+            confirmButton = {
+                GlassButton(
+                    label = "実行",
+                    accent = true,
+                    onClick = {
+                        val action = confirmRun
+                        confirmRun = null
+                        action?.invoke()
+                    },
+                )
+            },
+            dismissButton = {
+                GlassButton(
+                    label = "やめる",
+                    onClick = { confirmRun = null },
+                )
+            },
+        )
     }
 }
