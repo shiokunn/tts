@@ -415,6 +415,7 @@ fun AboutScreen(
     engine: EngineStatus,
     // DEBUG-ONLY entry point; remove together with BenchmarkScreen.
     onOpenBenchmark: () -> Unit = {},
+    onOpenObservation: () -> Unit = {},
     diagnosticsLogText: () -> String = { "" },
 ) {
     val context = LocalContext.current
@@ -513,6 +514,24 @@ fun AboutScreen(
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
+                }
+            }
+            item {
+                // Phase 5 observation mode: separate versioned log; no automatic setting changes.
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(title = "観察モード")
+                    Text(
+                        text = "性能履歴の確認・削除と、比較可能な計測だけを使った構成判定を表示します。設定の自動変更やバックグラウンド計測は行いません。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GlassButton(
+                        label = "性能履歴と判定を見る",
+                        onClick = onOpenObservation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    )
                 }
             }
             item {

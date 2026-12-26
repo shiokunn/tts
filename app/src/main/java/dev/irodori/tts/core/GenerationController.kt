@@ -28,6 +28,8 @@ data class GenerationRequestMeta(
     val selectedCodecLabel: String = "Original",
     val modelInfo: String = "",
     val fallbackReason: String = "",
+    /** True when the requested engine/model could not be used and a fallback ran. */
+    val isFallback: Boolean = false,
 )
 
 /** Terminal success payload shared by the screen and the completion notification. */
@@ -69,6 +71,7 @@ class GenerationController(
     private val engines: EngineProvider,
     private val history: HistoryRepository,
     private val diagnostics: DiagnosticsLogStore,
+    private val observation: ObservationRecorder,
 ) {
 
     private val appContext: Context = context.applicationContext
@@ -80,28 +83,33 @@ class GenerationController(
     private var job: Job? = null
     private var nextJobId = 0L
 
+    @Synchronized
     fun start(request: SynthesisRequest, meta: GenerationRequestMeta) {
-        val jobId = synchronized(this) {
-            ++nextJobId
-        }
+        val jobId = ++nextJobId
         // Supersede any running job first; the engine serializes the native calls.
         job?.cancel()
         engines.cancelActive()
-        startForegroundServiceSafely()
         _state.value = GenerationJobState(
             jobId = jobId,
             isRunning = true,
             progress = 0f,
             stage = "準備中…",
         )
-        job = scope.launch {
+        val observationId = observation.beginGeneration(ObservationParams.from(request.params))
+        val observationStartNanos = System.nanoTime()
+        startForegroundServiceSafely()
+        val generation = scope.launch {
+            var actualEngineId: String? = null
             try {
                 val engine = engines.resolve()
+                actualEngineId = engine.id
                 val result = engine.synthesize(request) { progress, stage ->
                     updateIfCurrent(jobId) {
                         it.copy(progress = progress.coerceIn(0f, 1f), stage = stage)
                     }
                 }
+                val elapsedMs = ((System.nanoTime() - observationStartNanos) / 1_000_000L)
+                    .coerceAtLeast(0L)
                 val entry = HistoryEntry(
                     id = history.newId(),
                     createdAt = System.currentTimeMillis(),
@@ -135,6 +143,15 @@ class GenerationController(
                         extra = listOf("duration_ms=${result.durationMs}", "stub=${result.isStub}"),
                     ),
                 )
+                observation.finish(
+                    id = observationId,
+                    result = if (meta.isFallback) ObservationResult.FALLBACK else ObservationResult.SUCCESS,
+                    elapsedMs = elapsedMs,
+                    audioMs = result.durationMs,
+                    rtf = DiagnosticsFormatter.extractRtf(result.notes).toDoubleOrNull(),
+                    errorCategory = if (meta.isFallback) "fallback" else null,
+                    actualEngineId = actualEngineId,
+                )
                 updateIfCurrent(jobId) {
                     it.copy(
                         isRunning = false,
@@ -166,6 +183,14 @@ class GenerationController(
                         fallbackReason = meta.fallbackReason,
                     ),
                 )
+                observation.finish(
+                    id = observationId,
+                    result = ObservationResult.CANCELLED,
+                    elapsedMs = ((System.nanoTime() - observationStartNanos) / 1_000_000L)
+                        .coerceAtLeast(0L),
+                    errorCategory = "cancelled",
+                    actualEngineId = actualEngineId,
+                )
                 updateIfCurrent(jobId) {
                     it.copy(isRunning = false, progress = 0f, stage = "", cancelled = true)
                 }
@@ -185,6 +210,14 @@ class GenerationController(
                         error = "${t.javaClass.simpleName}: $message",
                     ),
                 )
+                observation.finish(
+                    id = observationId,
+                    result = ObservationResult.ERROR,
+                    elapsedMs = ((System.nanoTime() - observationStartNanos) / 1_000_000L)
+                        .coerceAtLeast(0L),
+                    errorCategory = t.javaClass.simpleName.take(64),
+                    actualEngineId = actualEngineId,
+                )
                 updateIfCurrent(jobId) {
                     it.copy(
                         isRunning = false,
@@ -195,8 +228,25 @@ class GenerationController(
                 }
             }
         }
+        job = generation
+        // A cancelled dispatch may never enter the launch body. Do not leave
+        // its notification or observation pending. finish consumes an ID once.
+        generation.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                updateIfCurrent(jobId) {
+                    if (it.isRunning) it.copy(isRunning = false, progress = 0f, stage = "", cancelled = true) else it
+                }
+                observation.finish(
+                    id = observationId,
+                    result = ObservationResult.CANCELLED,
+                    elapsedMs = ((System.nanoTime() - observationStartNanos) / 1_000_000L).coerceAtLeast(0L),
+                    errorCategory = "cancelled",
+                )
+            }
+        }
     }
 
+    @Synchronized
     fun cancel() {
         job?.cancel()
         engines.cancelActive()

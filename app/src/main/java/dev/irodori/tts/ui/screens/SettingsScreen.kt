@@ -80,6 +80,7 @@ import dev.irodori.tts.ui.components.GlassPill
 import dev.irodori.tts.ui.components.GlassSlider
 import dev.irodori.tts.ui.components.GlassSwitch
 import dev.irodori.tts.ui.components.GlassTextField
+import dev.irodori.tts.ui.components.SectionLabel
 import dev.irodori.tts.vm.SettingsViewModel
 import kotlin.math.roundToInt
 
@@ -120,12 +121,14 @@ fun SettingsScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showBenchmark by remember { mutableStateOf(false) }
+    var showObservation by remember { mutableStateOf(false) }
     DisposableEffect(showAbout) {
         onAboutOpenChange(showAbout)
         onDispose { onAboutOpenChange(false) }
     }
     BackHandler(enabled = showAbout) { showAbout = false }
     BackHandler(enabled = showBenchmark) { showBenchmark = false }
+    BackHandler(enabled = showObservation) { showObservation = false }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -151,7 +154,13 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = {},
+                title = {
+                    Text(
+                        text = "設定",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 actions = {
                     GlassPill(
                         text = "v${BuildConfig.VERSION_NAME}",
@@ -176,8 +185,9 @@ fun SettingsScreen(
                 end = 16.dp,
                 bottom = 30.dp + bottomContentPadding,
             ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            item { SectionLabel("音声生成") }
             item {
                 SettingsAccordionSection(
                     icon = Icons.Rounded.FolderOpen,
@@ -484,6 +494,7 @@ fun SettingsScreen(
                 }
             }
 
+            item { SectionLabel("表示") }
             item {
                 val themes = ThemeMode.entries
                 SettingsAccordionSection(
@@ -512,6 +523,7 @@ fun SettingsScreen(
                 }
             }
 
+            item { SectionLabel("アプリ・情報") }
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Row(
@@ -590,6 +602,7 @@ fun SettingsScreen(
                 pack = pack,
                 engine = engine,
                 onOpenBenchmark = { showBenchmark = true },
+                onOpenObservation = { showObservation = true },
                 diagnosticsLogText = vm::diagnosticsLogText,
             )
         }
@@ -603,6 +616,16 @@ fun SettingsScreen(
                 .background(MaterialTheme.colorScheme.background),
         ) {
             BenchmarkScreen(onBack = { showBenchmark = false })
+        }
+    }
+
+    if (showObservation) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ObservationScreen(onBack = { showObservation = false })
         }
     }
 }
@@ -634,19 +657,22 @@ private fun SettingsAccordionSection(
                 modifier = Modifier.size(22.dp),
             )
             Spacer(Modifier.width(12.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Spacer(Modifier.width(8.dp))
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,

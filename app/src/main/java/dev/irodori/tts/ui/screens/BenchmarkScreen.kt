@@ -207,6 +207,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     threads = threads,
                                     warmRepeats = 0,
                                     batteryTempProvider = { batteryTempC() },
+                                    observation = container.observation,
                                 )
                             }
                         },
@@ -215,7 +216,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "詳しい比較用の計測は以下に残しています。計測前に内容を確認し、実行中は上部の「キャンセル」で中止できます。",
+                        text = "1回の簡易計測は動作確認用です。最適構成の判定には使わず、比較には下の詳細計測（本番4スレッド・warmを各構成5件以上）を使用します。実行前に内容を確認し、実行中は上部の「キャンセル」で中止できます。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -271,6 +272,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     threads = threads,
                                     warmRepeats = 3,
                                     batteryTempProvider = { batteryTempC() },
+                                    observation = container.observation,
                                 )
                             }
                         },
@@ -322,6 +324,7 @@ fun BenchmarkScreen(onBack: () -> Unit) {
                                     threads = threads,
                                     warmRepeats = 1,
                                     batteryTempProvider = { batteryTempC() },
+                                    observation = container.observation,
                                 )
                             }
                         },

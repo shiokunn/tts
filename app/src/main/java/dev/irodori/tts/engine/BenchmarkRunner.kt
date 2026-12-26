@@ -1,7 +1,13 @@
 package dev.irodori.tts.engine
 
 import android.os.Process
+import android.os.SystemClock
 import dev.irodori.tts.core.LlmModelManager
+import dev.irodori.tts.core.ObservationKind
+import dev.irodori.tts.core.ObservationParams
+import dev.irodori.tts.core.ObservationRecorder
+import dev.irodori.tts.core.ObservationResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -179,12 +185,36 @@ object BenchmarkRunner {
         /** Experiments patch env controls (default off; restored after the run). */
         mfFrontLoaded: Boolean = false,
         codecCeiling: Int = 0,
+        /** Phase 5 observation recorder; disabled for profiled/experimental runs. */
+        observation: ObservationRecorder? = null,
     ): List<String> = withContext(Dispatchers.Default) {
         val text = if (use53) TEXT_53 else GREETING
         val tag = if (use53) "53字" else "17字"
-        val threadTag = if (threads != null) "t=$threads " else ""
+        val resolvedThreads = threads?.coerceIn(1, 16)
+            ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        val threadTag = if (threads == null) "t=auto($resolvedThreads) " else "t=$resolvedThreads "
         val lines = mutableListOf<String>()
-        setBenchThreads(engine, threads)
+        // A four-core device's auto run is not a controlled production-thread trial.
+        val observationThreads = if (threads == null) "auto" else resolvedThreads.toString()
+        val workload = if (use53) "speech53" else "speech17"
+        val observationParams = ObservationParams.from(params)
+        val recorder = observation?.takeIf {
+            !ggmlProfile && !chainLongText && !mfFrontLoaded && codecCeiling == 0 &&
+                (engine as? ZonosEngine)?.experimentalSplitDecode != true
+        }
+        val observationId = recorder?.let { activeRecorder ->
+            runCatching {
+                activeRecorder.beginBenchmarkRun(
+                    workload = workload,
+                    params = observationParams,
+                    engineId = engine.id,
+                    threads = observationThreads,
+                )
+            }.getOrNull()
+        }
+        val observationStartedAt = SystemClock.elapsedRealtime()
+        var observationFinished = false
+        setBenchThreads(engine, resolvedThreads)
         val speechEngine = engine as? SpeechCppIrodoriEngine
         if (chainLongText && speechEngine != null) {
             speechEngine.chainLongTextInOneRequest = true
@@ -210,60 +240,121 @@ object BenchmarkRunner {
             }
         }
         try {
-            val warmTotals = mutableListOf<Long>()
-            val runs = warmRepeats + 1
-            for (i in 0 until runs) {
-                val cold = i == 0
-                if (cold) engine.close()
-                var loadAt = 0L
-                var synthStartAt = 0L
-                val t0 = System.currentTimeMillis()
-                val c0 = cpuMs()
-                val result = engine.synthesize(
-                    SynthesisRequest(
-                        text = text,
-                        voiceCaption = "",
-                        styleCaption = "",
-                        referenceAudio = null,
-                        params = params,
-                    ),
-                ) { progress, _ ->
-                    val now = System.currentTimeMillis()
-                    if (loadAt == 0L && progress >= 0.07f) loadAt = now
-                    if (synthStartAt == 0L && progress >= 0.12f) synthStartAt = now
-                }
-                val totalMs = System.currentTimeMillis() - t0
-                val cpuDelta = cpuMs() - c0
-                val rssAfter = rssKiB()
-                val battAfter = batteryTempProvider()
-                val loadMs = if (loadAt > 0) loadAt - t0 else -1
-                val synthStartMs = if (synthStartAt > 0) synthStartAt - t0 else -1
-                val synthMs = if (loadMs >= 0) (totalMs - loadMs).coerceAtLeast(0) else totalMs
-                val rtf = synthMs.toDouble() / result.durationMs.coerceAtLeast(1)
-                val label = if (cold) "cold" else "warm$i"
-                lines += "${engine.id} $threadTag$tag $label: total=${totalMs}ms " +
-                    "load≈${loadMs}ms synthStart≈${synthStartMs}ms synth≈${synthMs}ms " +
-                    "audio=${result.durationMs}ms rtf≈${"%.2f".format(rtf)} " +
-                    "cpuCores=${cores(cpuDelta, totalMs)} steps=${params.steps} " +
-                    "rss=${rssAfter}KiB batt=${battAfter}C"
-                if (engine is SpeechCppIrodoriEngine) {
-                    lines += "  stages: ${engine.lastTimings.summary(result.durationMs)}"
-                    if (engine.modelInfo.isNotBlank()) {
-                        lines += "  model: ${engine.modelInfo}"
+            try {
+                val warmTotals = mutableListOf<Long>()
+                val runs = warmRepeats + 1
+                for (i in 0 until runs) {
+                    val cold = i == 0
+                    if (cold) engine.close()
+                    var loadAt = 0L
+                    var synthStartAt = 0L
+                    val t0 = SystemClock.elapsedRealtime()
+                    val c0 = cpuMs()
+                    val result = engine.synthesize(
+                        SynthesisRequest(
+                            text = text,
+                            voiceCaption = "",
+                            styleCaption = "",
+                            referenceAudio = null,
+                            params = params,
+                        ),
+                    ) { progress, _ ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (loadAt == 0L && progress >= 0.07f) loadAt = now
+                        if (synthStartAt == 0L && progress >= 0.12f) synthStartAt = now
                     }
+                    val totalMs = SystemClock.elapsedRealtime() - t0
+                    val cpuDelta = cpuMs() - c0
+                    val rssAfter = rssKiB()
+                    val battAfter = batteryTempProvider()
+                    val loadMs = if (loadAt > 0) loadAt - t0 else -1
+                    val synthStartMs = if (synthStartAt > 0) synthStartAt - t0 else -1
+                    val synthMs = if (loadMs >= 0) (totalMs - loadMs).coerceAtLeast(0) else totalMs
+                    val rtf = synthMs.toDouble() / result.durationMs.coerceAtLeast(1)
+                    val cpuCores = cpuDelta.toDouble() / totalMs.coerceAtLeast(1)
+                    val label = if (cold) "cold" else "warm$i"
+                    lines += "${engine.id} $threadTag$tag $label: total=${totalMs}ms " +
+                        "load≈${loadMs}ms synthStart≈${synthStartMs}ms synth≈${synthMs}ms " +
+                        "audio=${result.durationMs}ms rtf≈${"%.2f".format(rtf)} " +
+                        "cpuCores=${"%.1f".format(cpuCores)} steps=${params.steps} " +
+                        "rss=${rssAfter}KiB batt=${battAfter}C"
+                    if (recorder != null && observationId != null) {
+                        runCatching {
+                            recorder.recordBenchmarkSample(
+                                kind = if (cold) {
+                                    ObservationKind.BENCHMARK_COLD
+                                } else {
+                                    ObservationKind.BENCHMARK_WARM
+                                },
+                                workload = workload,
+                                params = observationParams,
+                                engineId = engine.id,
+                                threads = observationThreads,
+                                elapsedMs = totalMs,
+                                audioMs = result.durationMs,
+                                rtf = rtf,
+                                cpuCores = cpuCores,
+                            )
+                        }
+                    }
+                    if (engine is SpeechCppIrodoriEngine) {
+                        lines += "  stages: ${engine.lastTimings.summary(result.durationMs)}"
+                        if (engine.modelInfo.isNotBlank()) {
+                            lines += "  model: ${engine.modelInfo}"
+                        }
+                    }
+                    if (profileOn) {
+                        runCatching { SpeechCppNative.nativeGgmlProfileSnapshot() }
+                            .getOrDefault("")
+                            .lineSequence()
+                            .forEach { lines += "  ggml[$label]: $it" }
+                    }
+                    if (!cold) warmTotals += totalMs
                 }
-                if (profileOn) {
-                    runCatching { SpeechCppNative.nativeGgmlProfileSnapshot() }
-                        .getOrDefault("")
-                        .lineSequence()
-                        .forEach { lines += "  ggml[$label]: $it" }
+                if (warmTotals.size > 1) {
+                    lines += "${engine.id} $threadTag$tag warmStats: " +
+                        "median=${medianMs(warmTotals)}ms min=${warmTotals.min()}ms " +
+                        "max=${warmTotals.max()}ms n=${warmTotals.size}"
                 }
-                if (!cold) warmTotals += totalMs
-            }
-            if (warmTotals.size > 1) {
-                lines += "${engine.id} $threadTag$tag warmStats: " +
-                    "median=${medianMs(warmTotals)}ms min=${warmTotals.min()}ms " +
-                    "max=${warmTotals.max()}ms n=${warmTotals.size}"
+                if (recorder != null && observationId != null) {
+                    runCatching {
+                        recorder.finish(
+                            id = observationId,
+                            result = ObservationResult.SUCCESS,
+                            elapsedMs = (SystemClock.elapsedRealtime() - observationStartedAt)
+                                .coerceAtLeast(0L),
+                        )
+                    }
+                    observationFinished = true
+                }
+            } catch (cancelled: CancellationException) {
+                if (recorder != null && !observationFinished && observationId != null) {
+                    runCatching {
+                        recorder.finish(
+                            id = observationId,
+                            result = ObservationResult.CANCELLED,
+                            elapsedMs = (SystemClock.elapsedRealtime() - observationStartedAt)
+                                .coerceAtLeast(0L),
+                            errorCategory = "cancelled",
+                        )
+                    }
+                    observationFinished = true
+                }
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (recorder != null && !observationFinished && observationId != null) {
+                    runCatching {
+                        recorder.finish(
+                            id = observationId,
+                            result = ObservationResult.ERROR,
+                            elapsedMs = (SystemClock.elapsedRealtime() - observationStartedAt)
+                                .coerceAtLeast(0L),
+                            errorCategory = failure.javaClass.simpleName.take(64),
+                        )
+                    }
+                    observationFinished = true
+                }
+                throw failure
             }
         } finally {
             if (profileOn) {
