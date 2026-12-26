@@ -244,7 +244,9 @@ fun GenerateScreen(
                             ),
                         )
                         if (tagLabel != null) {
-                            TagCatalog.quickTags.firstOrNull { it.label == tagLabel }?.let { tag ->
+                            TagCatalog.quickTags.firstOrNull {
+                                it.label == tagLabel || it.displayLabel == tagLabel
+                            }?.let { tag ->
                                 vm.addGlobalTag(tag.snippet)
                             }
                         }
@@ -293,7 +295,7 @@ private fun InputStep(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "STEP 1 / 3 ・ 音声にしたい文章を入力",
+                            text = "STEP 1 / 3",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -348,10 +350,7 @@ private fun InputStep(
                 }
                 item {
                     GlassCard {
-                        SectionTitle(
-                            title = "本文",
-                            subtitle = "読み上げたい文章を入力してください（タグ記号は入れなくてもSTEP2で配置できます）",
-                        )
+                        SectionTitle(title = "本文")
                         Spacer(Modifier.height(10.dp))
                         GlassTextArea(
                             value = ui.text,
@@ -362,19 +361,11 @@ private fun InputStep(
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            GlassPill(text = "${text.length} 文字")
+                            GlassPill(text = "${text.length} 文字 ・ タグ $heldTagCount 個")
                             Spacer(Modifier.width(8.dp))
                             if (containsTagSyntax) {
                                 GlassPill(text = "貼り付けタグを自動抽出", accent = true)
                             }
-                        }
-                        if (heldTagCount > 0) {
-                            Text(
-                                text = "配置済みタグ ${ui.placements.size} 個・グローバル ${ui.globalTags.size} 個を保持しています。STEP2で位置を確認・編集できます。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
                         }
                         if (ui.legacyUnsupportedTags) {
                             Text(
@@ -384,19 +375,6 @@ private fun InputStep(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                    }
-                }
-                item {
-                    GlassCard(
-                        padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        SectionLabel("次のステップ")
-                        Text(
-                            text = "「次へ」でタグ編集へ進みます。本文を編集しても、配置済みタグは文字位置の差分に追従します。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
                     }
                 }
             }
@@ -441,22 +419,6 @@ private fun InputStep(
                         onClick = onNext,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (heldTagCount > 0) {
-                        Row(
-                            Modifier.padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "保持中のタグ: ${ui.placements.size + ui.globalTags.size} 個",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { vm.goToStep(2) }) {
-                                Text("タグ編集へ")
-                            }
-                        }
-                    }
                 }
             }
             }

@@ -85,6 +85,7 @@ import dev.irodori.tts.core.TagSyntax
 import dev.irodori.tts.core.TokenBoundaryHeuristic
 import dev.irodori.tts.core.TokenSpan
 import dev.irodori.tts.ui.TagCatalog
+import dev.irodori.tts.ui.TagGroup
 import dev.irodori.tts.ui.components.GlassButton
 import dev.irodori.tts.ui.components.GlassCard
 import dev.irodori.tts.ui.components.GlassChip
@@ -110,13 +111,13 @@ private enum class PaletteCategory(val title: String) {
 private sealed interface DragPayload {
     fun label(): String
     data class NewInline(val payload: String) : DragPayload {
-        override fun label(): String = "[$payload]"
+        override fun label(): String = TagCatalog.inlineDisplayName(payload)
     }
     data class NewScope(val name: String) : DragPayload {
-        override fun label(): String = "<$name>"
+        override fun label(): String = TagCatalog.scopeDisplayName(name)
     }
     data class MoveInline(val id: Long, val payload: String) : DragPayload {
-        override fun label(): String = "[$payload]"
+        override fun label(): String = TagCatalog.inlineDisplayName(payload)
     }
     data class ScopeHandle(val id: Long, val isStart: Boolean) : DragPayload {
         override fun label(): String = if (isStart) "開始位置" else "終了位置"
@@ -145,6 +146,13 @@ private data class TokenLine(
     val boundaries: List<Int>,
 )
 
+/** Separate scope range layers so committed, draft, and selected ranges stay distinguishable. */
+private data class TokenHighlightState(
+    val committedScope: Boolean = false,
+    val draftScope: Boolean = false,
+    val selectedScope: Boolean = false,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TagEditorStep(
@@ -170,9 +178,9 @@ fun TagEditorStep(
     var showList by rememberSaveable { mutableStateOf(false) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var showFreeInline by remember { mutableStateOf(false) }
-    var showFreeGlobal by remember { mutableStateOf(false) }
-    var freeDraft by remember { mutableStateOf("") }
+    var showFreeInline by rememberSaveable { mutableStateOf(false) }
+    var showFreeGlobal by rememberSaveable { mutableStateOf(false) }
+    var freeDraft by rememberSaveable { mutableStateOf("") }
     var freeError by remember { mutableStateOf<String?>(null) }
     var jumpTarget by remember { mutableStateOf<Int?>(null) }
 
@@ -352,13 +360,17 @@ fun TagEditorStep(
         jumpTarget = null
     }
 
+    val editingScopeId = scopeDraft?.editingId
+    val highlightPlacements = remember(ui.placements, editingScopeId) {
+        if (editingScopeId == null) ui.placements else ui.placements.filterNot { it.id == editingScopeId }
+    }
     val hintText = when {
         scopeDraft != null ->
-            "「${scopeDraft!!.tagName}」の範囲: 開始→終了の単語をタップ（境界チップは長押しドラッグ可）"
-        movingId != null -> "移動先の単語をタップ（下のキャンセルで解除）"
-        armedInline != null -> "「[${armedInline}]」を配置する単語をタップ、または本文の末尾へ"
+            "「${TagCatalog.scopeDisplayName(scopeDraft!!.tagName)}」の開始・終了を順にタップ"
+        movingId != null -> "移動先の単語をタップ"
+        armedInline != null -> "「${TagCatalog.inlineDisplayName(armedInline!!)}」の挿入位置をタップ"
         drag != null -> "本文の挿入位置へドロップ"
-        else -> if (ui.tokenizing) "辞書で単語分割中…（一時表示）" else "タグを長押しして本文へドラッグ／タップで選択"
+        else -> if (ui.tokenizing) "単語分割中…" else null
     }
 
     Scaffold(
@@ -460,7 +472,7 @@ fun TagEditorStep(
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
+                            if (hintText != null) Text(
                                 text = hintText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (scopeDraft != null || armedInline != null || movingId != null) {
@@ -571,11 +583,12 @@ fun TagEditorStep(
                                                 )
                                                 BodyToken(
                                                     token = token,
-                                                    highlighted = isTokenHighlighted(
-                                                    token,
-                                                    ui.placements.filter { it.id != scopeDraft?.editingId },
-                                                    scopeDraft,
-                                                ),
+                                                    highlight = tokenHighlightState(
+                                                        token = token,
+                                                        placements = highlightPlacements,
+                                                        draft = scopeDraft,
+                                                        selected = selected,
+                                                    ),
                                                     interactive = armedInline != null || scopeDraft != null ||
                                                         movingId != null || selectedId != null,
                                                     showTapHint = armedInline != null || scopeDraft != null || movingId != null,
@@ -616,11 +629,12 @@ fun TagEditorStep(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (armedInline != null) {
+                                        val armed = armedInline!!
                                         GlassChip(
-                                            label = "末尾に [${armedInline}] を配置",
+                                            label = "末尾に「${TagCatalog.inlineDisplayName(armed)}」を配置",
                                             selected = true,
                                             onClick = {
-                                                vm.addInlineTag(armedInline!!, body.length)
+                                                vm.addInlineTag(armed, body.length)
                                                 armedInline = null
                                             },
                                         )
@@ -702,7 +716,8 @@ fun TagEditorStep(
                                 val rangeReady = s != null && e != null && s < e
                                 Text(
                                     text = buildString {
-                                        append(if (draft.editingId == null) "スコープ「${draft.tagName}」" else "範囲変更「${draft.tagName}」")
+                                        val display = TagCatalog.scopeDisplayName(draft.tagName)
+                                        append(if (draft.editingId == null) "スコープ「$display」" else "範囲変更「$display」")
                                         append("  ")
                                         if (s != null && e != null && s < e) {
                                             val snippet = body.substring(s, e)
@@ -720,7 +735,7 @@ fun TagEditorStep(
                                 )
                                 if (scopeConflict != null) {
                                     Text(
-                                        text = "既存のスコープ範囲と重なっています（v1では重なり不可）",
+                                        text = "他の範囲タグと重ならないように選択してください",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -770,12 +785,26 @@ fun TagEditorStep(
                                 }
                             }
                             selected != null -> {
+                                val displayName = if (selected.kind == PlacementKind.INLINE) {
+                                    TagCatalog.inlineDisplayName(selected.payload)
+                                } else {
+                                    TagCatalog.scopeDisplayName(selected.payload)
+                                }
+                                val rawTag = if (selected.kind == PlacementKind.INLINE) {
+                                    "[${selected.payload}]"
+                                } else {
+                                    "<${selected.payload}> … </${selected.payload}>"
+                                }
                                 Text(
-                                    text = if (selected.kind == PlacementKind.INLINE) {
-                                        "選択中: [${selected.payload}]"
-                                    } else {
-                                        "選択中: <${selected.payload}> … </${selected.payload}>"
-                                    },
+                                    text = "選択中: $displayName" +
+                                        if (selected.kind == PlacementKind.SCOPE) "（範囲タグ）" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "タグ: $rawTag",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -950,7 +979,7 @@ fun TagEditorStep(
                     ) {
                         TagCatalog.freeTagSuggestions.take(6).forEach { suggestion ->
                             GlassChip(
-                                label = suggestion,
+                                label = TagCatalog.inlineDisplayName(suggestion),
                                 selected = freeDraft == suggestion,
                                 onClick = { freeDraft = suggestion },
                             )
@@ -1063,7 +1092,7 @@ fun TagEditorStep(
 @Composable
 private fun BodyToken(
     token: TokenSpan,
-    highlighted: Boolean,
+    highlight: TokenHighlightState,
     interactive: Boolean,
     showTapHint: Boolean,
     insertHighlight: Boolean,
@@ -1078,7 +1107,9 @@ private fun BodyToken(
     val display = token.text.replace(" ", "\u00A0")
     val bg = when {
         insertHighlight -> scheme.primary.copy(alpha = 0.32f)
-        highlighted -> scheme.primary.copy(alpha = 0.16f)
+        highlight.selectedScope -> scheme.tertiary.copy(alpha = 0.34f)
+        highlight.draftScope -> scheme.primary.copy(alpha = 0.24f)
+        highlight.committedScope -> scheme.tertiary.copy(alpha = 0.19f)
         showTapHint -> scheme.primary.copy(alpha = 0.07f)
         else -> Color.Transparent
     }
@@ -1090,7 +1121,7 @@ private fun BodyToken(
             .onGloballyPositioned { coordinates ->
                 onRect(token.start, coordinates.boundsInRoot())
             }
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(3.dp))
             .background(bg)
             .then(
                 if (interactive) {
@@ -1132,8 +1163,9 @@ private fun BoundaryTags(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (draft?.start == offset) {
+            val display = TagCatalog.scopeDisplayName(draft.tagName)
             DraftHandleChip(
-                label = if (draft.editingId == null) "▶${draft.tagName}" else "<${draft.tagName}>",
+                label = if (draft.editingId == null) "▶ $display" else "変更▶ $display",
                 isStart = true,
                 beginDrag = { pos -> beginDrag(DragPayload.DraftScopeHandle(true), pos) },
                 moveDrag = moveDrag,
@@ -1143,9 +1175,10 @@ private fun BoundaryTags(
         }
         scopeStarts.forEach { placement ->
             PlacedTagChip(
-                label = "<${placement.payload}>",
+                label = "▶ ${TagCatalog.scopeDisplayName(placement.payload)}",
                 selected = selectedId == placement.id,
                 needsReview = placement.status == PlacementStatus.NEEDS_REVIEW,
+                scope = true,
                 onClick = { onSelect(placement.id) },
                 onRemove = { onRemove(placement.id) },
                 beginDrag = { pos -> beginDrag(DragPayload.ScopeHandle(placement.id, true), pos) },
@@ -1156,7 +1189,7 @@ private fun BoundaryTags(
         }
         inline.forEach { placement ->
             PlacedTagChip(
-                label = "[${placement.payload}]",
+                label = TagCatalog.inlineDisplayName(placement.payload),
                 selected = selectedId == placement.id,
                 needsReview = placement.status == PlacementStatus.NEEDS_REVIEW,
                 onClick = { onSelect(placement.id) },
@@ -1169,7 +1202,7 @@ private fun BoundaryTags(
         }
         if (draft?.end == offset) {
             DraftHandleChip(
-                label = if (draft.editingId == null) "◀${draft.tagName}" else "</${draft.tagName}>",
+                label = "◀ 終了",
                 isStart = false,
                 beginDrag = { pos -> beginDrag(DragPayload.DraftScopeHandle(false), pos) },
                 moveDrag = moveDrag,
@@ -1179,9 +1212,11 @@ private fun BoundaryTags(
         }
         scopeEnds.forEach { placement ->
             PlacedTagChip(
-                label = "</${placement.payload}>",
+                label = "◀ 終了",
+                actionLabel = "${TagCatalog.scopeDisplayName(placement.payload)}の終了位置を選択",
                 selected = selectedId == placement.id,
                 needsReview = placement.status == PlacementStatus.NEEDS_REVIEW,
+                scope = true,
                 muted = true,
                 onClick = { onSelect(placement.id) },
                 onRemove = null,
@@ -1197,6 +1232,7 @@ private fun BoundaryTags(
 @Composable
 private fun PlacedTagChip(
     label: String,
+    actionLabel: String = "${label}を選択",
     selected: Boolean,
     needsReview: Boolean,
     onClick: () -> Unit,
@@ -1206,16 +1242,18 @@ private fun PlacedTagChip(
     endDrag: () -> Unit,
     cancelDrag: () -> Unit,
     muted: Boolean = false,
+    scope: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(7.dp)
+    val accent = if (scope) scheme.tertiary else scheme.primary
     val borderColor = when {
-        selected -> scheme.primary
+        selected -> accent
         needsReview -> scheme.error.copy(alpha = 0.75f)
-        else -> scheme.primary.copy(alpha = 0.45f)
+        else -> accent.copy(alpha = 0.5f)
     }
     DragSourceBox(
-        key = "$label-${onRemove != null}",
+        key = "$label-${scope}-${onRemove != null}",
         onStart = beginDrag,
         onMove = moveDrag,
         onEnd = endDrag,
@@ -1225,8 +1263,8 @@ private fun PlacedTagChip(
             modifier = Modifier
                 .clip(shape)
                 .background(
-                    if (selected) scheme.primary.copy(alpha = 0.3f)
-                    else scheme.primary.copy(alpha = if (muted) 0.08f else 0.16f),
+                    if (selected) accent.copy(alpha = 0.3f)
+                    else accent.copy(alpha = if (muted) 0.08f else 0.16f),
                     shape,
                 )
                 .border(1.dp, borderColor, shape)
@@ -1240,7 +1278,7 @@ private fun PlacedTagChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .clickable(onClick = onClick)
+                    .clickable(onClickLabel = actionLabel, onClick = onClick)
                     .padding(vertical = 1.dp),
             )
             if (onRemove != null) {
@@ -1249,7 +1287,7 @@ private fun PlacedTagChip(
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 13.sp),
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier
-                        .clickable(onClick = onRemove)
+                        .clickable(onClickLabel = "${label}を削除", onClick = onRemove)
                         .padding(horizontal = 4.dp, vertical = 3.dp),
                 )
             }
@@ -1404,40 +1442,69 @@ private fun TagPalettePanel(
                     item {
                         PaletteActionChip(label = "＋ 自由入力", onClick = onFreeInline)
                     }
-                    itemsIndexed(TagCatalog.quickTags) { _, tag ->
-                        val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
-                        PaletteTagChip(
-                            label = tag.label,
-                            selected = armedInline == payload,
-                            onClick = { onArmInline(payload) },
-                            dragPayload = DragPayload.NewInline(payload),
-                            beginDrag = beginDrag,
-                            moveDrag = moveDrag,
-                            endDrag = endDrag,
-                            cancelDrag = cancelDrag,
-                        )
+                    TagGroup.entries.forEach { group ->
+                        val groupTags = TagCatalog.quickTags.filter { it.group == group }
+                        if (groupTags.isNotEmpty()) {
+                            item(key = "body-header-${group.name}") {
+                                PaletteGroupHeader(group.title)
+                            }
+                            itemsIndexed(
+                                groupTags,
+                                key = { _, tag -> "body-tag-${tag.label}" },
+                            ) { _, tag ->
+                                val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
+                                PaletteTagChip(
+                                    label = tag.displayLabel,
+                                    code = tag.snippet,
+                                    selected = armedInline == payload,
+                                    onClick = { onArmInline(payload) },
+                                    dragPayload = DragPayload.NewInline(payload),
+                                    beginDrag = beginDrag,
+                                    moveDrag = moveDrag,
+                                    endDrag = endDrag,
+                                    cancelDrag = cancelDrag,
+                                )
+                            }
+                        }
                     }
                 }
                 PaletteCategory.GLOBAL -> {
                     item {
                         PaletteActionChip(label = "＋ 自由入力", onClick = onFreeGlobal)
                     }
-                    itemsIndexed(TagCatalog.quickTags.filterNot { it.inlineOnly }) { _, tag ->
-                        val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
-                        PaletteTagChip(
-                            label = tag.label,
-                            selected = payload in ui.globalTags,
-                            onClick = { onToggleGlobal(payload) },
-                            dragPayload = null,
-                            beginDrag = beginDrag,
-                            moveDrag = moveDrag,
-                            endDrag = endDrag,
-                            cancelDrag = cancelDrag,
-                        )
+                    val globalTags = TagCatalog.quickTags.filterNot { it.inlineOnly }
+                    TagGroup.entries.forEach { group ->
+                        val groupTags = globalTags.filter { it.group == group }
+                        if (groupTags.isNotEmpty()) {
+                            item(key = "global-header-${group.name}") {
+                                PaletteGroupHeader(group.title)
+                            }
+                            itemsIndexed(
+                                groupTags,
+                                key = { _, tag -> "global-tag-${tag.label}" },
+                            ) { _, tag ->
+                                val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
+                                PaletteTagChip(
+                                    label = tag.displayLabel,
+                                    code = tag.snippet,
+                                    selected = payload in ui.globalTags,
+                                    onClick = { onToggleGlobal(payload) },
+                                    dragPayload = null,
+                                    beginDrag = beginDrag,
+                                    moveDrag = moveDrag,
+                                    endDrag = endDrag,
+                                    cancelDrag = cancelDrag,
+                                )
+                            }
+                        }
                     }
-                    itemsIndexed(ui.globalTags.filterNot { it in knownGlobals }) { _, payload ->
+                    itemsIndexed(
+                        ui.globalTags.filterNot { it in knownGlobals },
+                        key = { _, payload -> "global-custom-$payload" },
+                    ) { _, payload ->
                         PaletteTagChip(
-                            label = "$payload ×",
+                            label = "${TagCatalog.inlineDisplayName(payload)} ×",
+                            code = "[$payload]",
                             selected = true,
                             onClick = { onToggleGlobal(payload) },
                             dragPayload = null,
@@ -1449,12 +1516,17 @@ private fun TagPalettePanel(
                     }
                 }
                 PaletteCategory.SCOPE -> {
-                    itemsIndexed(TagCatalog.scopedTags) { _, tag ->
-                        val name = tag.label.let { _ ->
-                            tag.snippet.trim('<', '>').lowercase()
-                        }
+                    item(key = "scope-header") {
+                        PaletteGroupHeader("範囲タグ（開始と終了を指定）")
+                    }
+                    itemsIndexed(
+                        TagCatalog.scopedTags,
+                        key = { _, tag -> "scope-tag-${tag.label}" },
+                    ) { _, tag ->
+                        val name = tag.snippet.trim('<', '>').lowercase()
                         PaletteTagChip(
-                            label = tag.label,
+                            label = tag.displayLabel,
+                            code = tag.snippet,
                             selected = scopeDraft?.tagName == name && scopeDraft?.editingId == null,
                             onClick = { onScopeSelect(name) },
                             dragPayload = DragPayload.NewScope(name),
@@ -1471,8 +1543,23 @@ private fun TagPalettePanel(
 }
 
 @Composable
+private fun PaletteGroupHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        ),
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 3.dp, start = 2.dp),
+    )
+}
+
+@Composable
 private fun PaletteTagChip(
     label: String,
+    code: String?,
     selected: Boolean,
     onClick: () -> Unit,
     dragPayload: DragPayload?,
@@ -1484,7 +1571,7 @@ private fun PaletteTagChip(
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     val content: @Composable () -> Unit = {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
@@ -1504,16 +1591,25 @@ private fun PaletteTagChip(
                     shape,
                 )
                 .clickable(onClick = onClick)
-                .padding(horizontal = 6.dp, vertical = 7.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = scheme.onSurface,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!code.isNullOrBlank()) {
+                Text(
+                    text = code,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
     if (dragPayload != null) {
@@ -1604,11 +1700,22 @@ private fun PlacementListSheet(
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "[$payload]",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = TagCatalog.inlineDisplayName(payload),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "[$payload]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             IconButton(onClick = { onRemoveGlobal(payload) }) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "グローバルタグを削除")
                             }
@@ -1619,7 +1726,12 @@ private fun PlacementListSheet(
                     item { SectionLabel("本文内（開始位置順）") }
                     val sorted = ui.placements.sortedBy { it.start }
                     itemsIndexed(sorted, key = { _, p -> p.id }) { _, placement ->
-                        val label = if (placement.kind == PlacementKind.INLINE) {
+                        val displayLabel = if (placement.kind == PlacementKind.INLINE) {
+                            TagCatalog.inlineDisplayName(placement.payload)
+                        } else {
+                            "${TagCatalog.scopeDisplayName(placement.payload)}（範囲）"
+                        }
+                        val rawLabel = if (placement.kind == PlacementKind.INLINE) {
                             "[${placement.payload}]"
                         } else {
                             "<${placement.payload}> … </${placement.payload}>"
@@ -1635,8 +1747,17 @@ private fun PlacementListSheet(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = if (placement.status == PlacementStatus.NEEDS_REVIEW) "! $label" else label,
+                                    text = (if (placement.status == PlacementStatus.NEEDS_REVIEW) "! " else "") +
+                                        displayLabel,
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = rawLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1751,16 +1872,29 @@ private fun buildBoundaryPositions(
     return map
 }
 
-private fun isTokenHighlighted(
+private fun tokenHighlightState(
     token: TokenSpan,
     placements: List<TagPlacement>,
     draft: ScopeDraft?,
-): Boolean {
-    for (p in placements) {
-        if (p.kind == PlacementKind.SCOPE && token.start < p.end && p.start < token.end) return true
-    }
-    val d = draft ?: return false
-    val s = d.start ?: return false
-    val e = d.end ?: return false
-    return token.start < e && s < token.end
+    selected: TagPlacement?,
+): TokenHighlightState {
+    fun coversRange(placement: TagPlacement): Boolean =
+        placement.kind == PlacementKind.SCOPE &&
+            token.start < placement.end &&
+            placement.start < token.end
+    val committed = placements.any(::coversRange)
+    val selectedScope = selected
+        ?.takeIf { it.kind == PlacementKind.SCOPE }
+        ?.let(::coversRange)
+        ?: false
+    val draftCovers = draft?.let { d ->
+        val s = d.start
+        val e = d.end
+        s != null && e != null && token.start < e && s < token.end
+    } ?: false
+    return TokenHighlightState(
+        committedScope = committed,
+        draftScope = draftCovers,
+        selectedScope = selectedScope,
+    )
 }

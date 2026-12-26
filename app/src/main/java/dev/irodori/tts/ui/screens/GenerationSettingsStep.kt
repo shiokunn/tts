@@ -6,6 +6,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -174,7 +178,7 @@ fun GenerationSettingsStep(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "STEP 3 / 3 ・ 声質・話し方・参照音声 → 生成",
+                            text = "STEP 3 / 3",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -224,15 +228,16 @@ fun GenerationSettingsStep(
                                 .padding(horizontal = 20.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SectionTitle(
-                                title = "声質・話し方・参照音声",
-                                subtitle = ui.reference?.let { "参照音声: ${it.displayName}" }
-                                    ?: "声の質感・話し方・参照音声をここで指定します",
-                            )
+                            ui.reference?.let { Text("参照音声: ${it.displayName}", style = MaterialTheme.typography.labelMedium) }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 tabs.forEachIndexed { index, title ->
                                     VoiceSettingsSegment(
                                         label = title,
+                                        filled = when (index) {
+                                            0 -> ui.voiceCaption.isNotBlank()
+                                            1 -> ui.styleCaption.isNotBlank()
+                                            else -> ui.reference != null
+                                        },
                                         selected = pagerState.currentPage == index,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
@@ -279,45 +284,8 @@ fun GenerationSettingsStep(
                     }
                 }
 
-                // ---------------- 2. Generation configuration card ----------------
-                item {
-                    GlassCard {
-                        SectionTitle(
-                            title = "生成構成",
-                            subtitle = "推論エンジンと Codec / Decoder を個別に選択",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        ConfigSummaryRow(
-                            label = "推論エンジン",
-                            value = settings.engineVariant.label,
-                            detail = settings.engineVariant.shortLabel,
-                        )
-                        ConfigSummaryRow(
-                            label = "Codec / Decoder",
-                            value = settings.codecVariant.label,
-                            detail = settings.codecVariant.shortLabel,
-                        )
-                        ConfigSummaryRow(
-                            label = "UP_Q8（実験的）",
-                            value = "OFF",
-                            detail = "既定 OFF",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        GlassButton(
-                            label = "構成を変更",
-                            icon = Icons.Rounded.Tune,
-                            onClick = { showConfigSheet = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = "未実装・検証未完了の高速化構成は理由付きで無効表示されます。標準 Irodori は常に利用できます。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
-                }
-
+                // Configuration is shown in the pinned action bar; tapping 「変更」 opens
+                // the configuration sheet. This avoids listing the same values twice in STEP3.
                 // ---------------- 3. Text/tag summary ----------------
                 item {
                     GlassCard {
@@ -350,13 +318,6 @@ fun GenerationSettingsStep(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                        GlassButton(
-                            label = "最終テキストと分割プレビューを確認",
-                            onClick = onOpenPreview,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                        )
                     }
                 }
 
@@ -460,7 +421,7 @@ fun GenerationSettingsStep(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "Codec: ${result.codecLabel} ・ ${formatClock(result.durationMs)} ・ ${result.file.name}",
+                                text = "Codec: ${result.codecLabel} ・ ${formatClock(result.durationMs)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -634,39 +595,21 @@ fun GenerationSettingsStep(
 }
 
 @Composable
-private fun ConfigSummaryRow(label: String, value: String, detail: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(110.dp),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-        )
-        GlassPill(text = detail)
-    }
-}
-
-@Composable
 private fun DetailedSettingsContent(
     settings: AppSettings,
     vm: GenerationViewModel,
     onOpenSettings: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.padding(top = 12.dp),
+        modifier = Modifier.padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Text(
+            text = "サンプリング",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
         Text(
             text = "拡散ステップ数（0 = モデル既定）",
             style = MaterialTheme.typography.labelMedium,
@@ -721,9 +664,11 @@ private fun DetailedSettingsContent(
         }
 
         Text(
-            text = "バックエンド（EngineMode）",
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(top = 6.dp),
+            text = "バックエンド（上級）",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
         )
         val modes = remember { EngineMode.entries }
         val modeLabels = remember {
@@ -743,7 +688,7 @@ private fun DetailedSettingsContent(
             onSelect = { index -> modes.getOrNull(index)?.let(vm::setEngineMode) },
         )
         Text(
-            text = "生成構成の「推論エンジン」は speech.cpp 内のバリアント選択です。EngineMode はバックエンド全体の切替です。",
+            text = "EngineMode はバックエンド全体の切替です。生成構成は speech.cpp 内のバリアントを選びます。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -795,6 +740,7 @@ private fun ParamSlider(
 @Composable
 private fun VoiceSettingsSegment(
     label: String,
+    filled: Boolean,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -803,7 +749,7 @@ private fun VoiceSettingsSegment(
     val shape = RoundedCornerShape(50)
     Box(
         modifier = modifier
-            .height(46.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
             .background(
                 if (selected) {
@@ -826,11 +772,12 @@ private fun VoiceSettingsSegment(
                 },
                 shape,
             )
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics { stateDescription = if (filled) "入力済み" else "未入力" },
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
+            text = if (filled) "$label •" else label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,

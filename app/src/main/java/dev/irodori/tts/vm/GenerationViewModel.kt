@@ -12,6 +12,7 @@ import dev.irodori.tts.core.AppSettings
 import dev.irodori.tts.core.AudioRecorder
 import dev.irodori.tts.core.CodecVariant
 import dev.irodori.tts.core.DraftSnapshot
+import dev.irodori.tts.core.EngineMode
 import dev.irodori.tts.core.FileTools
 import dev.irodori.tts.core.GenerationOutcome
 import dev.irodori.tts.core.GenerationRequestMeta
@@ -701,6 +702,12 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 "Codecバリアント未搭載のため Original を使用"
             else -> ""
         }
+        val isFallback = snapshot.engineMode != EngineMode.STUB &&
+            snapshot.engineMode != EngineMode.SYSTEM && (
+            state.engine.isStub ||
+                snapshot.engineVariant != IrodoriEngineVariant.DEFAULT ||
+                snapshot.codecVariant != CodecVariant.ORIGINAL
+            )
         player.stop()
         _ui.update { it.copy(error = null) }
         generation.start(
@@ -714,6 +721,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 selectedCodecLabel = snapshot.codecVariant.label,
                 modelInfo = state.engine.label,
                 fallbackReason = fallbackReason,
+                isFallback = isFallback,
             ),
         )
     }
