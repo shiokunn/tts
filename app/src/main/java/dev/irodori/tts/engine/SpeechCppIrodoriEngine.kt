@@ -8,6 +8,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -320,6 +321,14 @@ class SpeechCppIrodoriEngine(
     @Volatile
     var onCapabilities: ((ModelCapabilities?) -> Unit)? = null
 
+    private val capabilityNotifications = Any()
+
+    // A delayed notification must reflect the latest install/close, not the
+    // state captured before that operation released the model monitor.
+    private fun publishCapabilities() = synchronized(capabilityNotifications) {
+        onCapabilities?.invoke(capabilities)
+    }
+
     /**
      * Incremented on every close(); a load that started before a close must
      * not install its handle afterwards (model-switch race).
@@ -340,9 +349,12 @@ class SpeechCppIrodoriEngine(
     override suspend fun preload() {
         if (!SpeechCppNative.available) return
         if (modelFile() == null) return
-        runCatching {
-            val h = ensureLoaded { _, _ -> }
-            SpeechCppNative.nativeRelease(h)
+        // Never transfer a native reference across a cancellable dispatcher hop.
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val h = ensureLoaded { _, _ -> }
+                SpeechCppNative.nativeRelease(h)
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -359,14 +371,17 @@ class SpeechCppIrodoriEngine(
         }
         require(request.text.isNotBlank()) { "テキストを入力してください" }
         val totalStart = System.nanoTime()
-        val wasLoaded = synchronized(this) { handle } != 0L
+        val wasLoaded = handle != 0L
         val loadStart = System.nanoTime()
         // ensureLoaded returns with a caller reference held (nativeAcquire);
         // released in the finally below.
         val modelHandle = ensureLoaded(onProgress)
         try {
         val loadMs = if (wasLoaded) 0 else (System.nanoTime() - loadStart) / 1_000_000
-        val sampleRate = sampleRateCache.takeIf { it > 0 } ?: 48_000
+        val sampleRate = synchronized(this@SpeechCppIrodoriEngine) {
+            checkCurrent(modelHandle)
+            sampleRateCache.takeIf { it > 0 } ?: 48_000
+        }
 
         onProgress(0.08f, "参照音声を準備しています")
         val refStart = System.nanoTime()
@@ -375,7 +390,6 @@ class SpeechCppIrodoriEngine(
         val segmentMs = mutableListOf<Long>()
         val collector = StageCollector(totalStart)
         val output = File(generatedDir, "irodori_${System.currentTimeMillis()}.wav")
-        val writer = MonoWavWriter(output, sampleRate)
         // speech.cpp rejects a single request whose predicted speech exceeds 60 s,
         // so long prompts are synthesized in sentence-sized segments (all with the
         // same seed) and concatenated into one WAV.
@@ -384,6 +398,8 @@ class SpeechCppIrodoriEngine(
         } else {
             TextSegmenter.split(request.text)
         }
+        currentCoroutineContext().ensureActive()
+        val writer = MonoWavWriter(output, sampleRate)
         try {
             onProgress(0.12f, "speech.cpp で音声を生成しています")
             segments.forEachIndexed { index, segment ->
@@ -409,6 +425,8 @@ class SpeechCppIrodoriEngine(
                     writer.write(FloatArray(sampleRate * 80 / 1000))
                 }
             }
+            currentCoroutineContext().ensureActive()
+            checkCurrent(modelHandle)
             val frames = writer.finish()
             check(frames > 0) { "speech.cpp が音声を返しませんでした" }
             val durationMs = frames * 1000L / sampleRate
@@ -489,25 +507,29 @@ class SpeechCppIrodoriEngine(
         // main thread). A subsequent load joins the pending unload first
         // (see ensureLoaded), bounding peak memory to ~one extra model only
         // while a cancelled synthesis unwinds.
-        val stale: Long
         synchronized(this) {
             loadEpoch++
-            stale = handle
+            val stale = handle
             handle = 0L
             modelInfo = ""
             capabilities = null
             sampleRateCache = 0
-        }
-        onCapabilities?.invoke(null)
-        if (stale != 0L) {
-            runCatching { SpeechCppNative.nativeCancel(stale) }
-            pendingUnload = closeScope.launch {
-                runCatching { SpeechCppNative.nativeUnloadModel(stale) }
+            // Publish the unload barrier before another load can see an empty slot.
+            // Unload itself cancels the active request and waits off the UI thread.
+            if (stale != 0L) {
+                pendingUnload = closeScope.launch {
+                    SpeechCppNative.nativeUnloadModel(stale)
+                }
             }
         }
+        publishCapabilities()
         // cacheDir is intentionally NOT deleted here: it is bounded by the
         // reference-cache prune (newest 4), and deleting asynchronously
         // could race a new prepareReference() write.
+    }
+
+    private fun checkCurrent(borrowed: Long) {
+        if (handle != borrowed) throw CancellationException("音声モデルが変更されました")
     }
 
     /**
@@ -532,9 +554,12 @@ class SpeechCppIrodoriEngine(
         // discarded, so its timings never mix into the aggregates.
         val box = SegBox().apply { startNanos = System.nanoTime() }
         val chunks = mutableListOf<FloatArray>()
+        val context = currentCoroutineContext()
+        context.ensureActive()
         var firstAudioSent = false
         val callback = object : SpeechCppNative.Callback {
             override fun onAudio(samples: FloatArray) {
+                context.ensureActive()
                 val now = System.nanoTime()
                 if (!firstAudioSent) {
                     firstAudioSent = true
@@ -544,6 +569,7 @@ class SpeechCppIrodoriEngine(
             }
 
             override fun onProgress(done: Double) {
+                context.ensureActive()
                 val now = System.nanoTime()
                 if (box.firstProgressAt < 0) box.firstProgressAt = now
                 box.progressTimes += now
@@ -554,6 +580,7 @@ class SpeechCppIrodoriEngine(
                 onProgress(value, "音声を生成しています")
             }
         }
+        checkCurrent(modelHandle)
         val status = SpeechCppNative.nativeSynthesize(
             handle = modelHandle,
             text = segment,
@@ -570,11 +597,10 @@ class SpeechCppIrodoriEngine(
             seed = request.params.seed.coerceAtLeast(0).toLong(),
             callback = callback,
         )
+        context.ensureActive()
+        checkCurrent(modelHandle)
         if (status == 1) {
             collector?.recordFailure(box, System.nanoTime())
-            if (!currentCoroutineContext().isActive) {
-                throw CancellationException("speech.cpp の生成をキャンセルしました")
-            }
             throw IllegalStateException(
                 SpeechCppNative.errorMessage("speech.cpp の生成がキャンセルされました"),
             )
@@ -584,6 +610,8 @@ class SpeechCppIrodoriEngine(
             // out_of_range (-3): predicted duration over the 60 s request limit.
             // Halve the segment and retry each half with the same seed.
             if (status == -3 && segment.length > 48) {
+                // Do not retain discarded PCM across recursive retries.
+                chunks.clear()
                 val halves = TextSegmenter.split(
                     segment,
                     maxChars = (segment.length / 2).coerceAtLeast(24),
@@ -640,6 +668,7 @@ class SpeechCppIrodoriEngine(
      * and acquire.
      */
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
+        currentCoroutineContext().ensureActive()
         synchronized(this) {
             handle.takeIf { it != 0L && SpeechCppNative.nativeAcquire(it) }
         }?.let { return it }
@@ -663,70 +692,45 @@ class SpeechCppIrodoriEngine(
                     ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
                 // Join a pending async unload of the previous model first so
                 // two 1.7 GB weight sets do not coexist longer than necessary.
-                runCatching { pendingUnload?.join() }
+                pendingUnload?.join()
+                currentCoroutineContext().ensureActive()
                 onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
-                val loaded = withContext(Dispatchers.IO) {
-                    val threads = engineLoadThreads(benchLoadThreads)
-                    val value = SpeechCppNative.nativeLoadModel(model.absolutePath, threads)
-                    if (value == 0L) {
-                        throw IllegalStateException(
-                            SpeechCppNative.errorMessage(
-                                "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
-                            ),
-                        )
-                    }
-                    value
+                // Both callers already run on IO. A withContext return here could
+                // discard the newly allocated handle on prompt cancellation.
+                val loaded = SpeechCppNative.nativeLoadModel(model.absolutePath, engineLoadThreads(benchLoadThreads))
+                if (loaded == 0L) {
+                    error(SpeechCppNative.errorMessage(
+                        "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
+                    ))
                 }
-                val infoText = runCatching { SpeechCppNative.nativeModelInfo(loaded) }
-                    .getOrDefault("")
-                val caps = parseModelCapabilities(infoText)
-                val rate = runCatching { SpeechCppNative.nativeSampleRate(loaded) }
-                    .getOrDefault(0)
-                // Epoch check, handle registration, and capabilities publication
-                // in ONE monitor hold: a concurrent close() either happened
-                // entirely before (epoch changed -> discard this load) or runs
-                // entirely after (its snapshot captures this handle and the
-                // async unload drops the owner ref; our caller ref below, if
-                // acquired in time, keeps the handle alive until release).
-                // Install + acquire in ONE monitor hold. After this block the
-                // caller ref is held, so no concurrent async unload can free
-                // the handle under us; if we did not install, we still own the
-                // only ref and unload frees it. If we installed but acquire
-                // failed (JNI closed by the async unload of a close() whose
-                // snapshot raced us), clear every piece of published state so
-                // no stale capabilities/sample-rate survive, and retry.
                 var installed = false
-                var acquiredNew = false
-                synchronized(this) {
-                    if (loadEpoch == epochAtLoadStart && handle == 0L) {
-                        installed = true
-                        if (SpeechCppNative.nativeAcquire(loaded)) {
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val infoText = SpeechCppNative.nativeModelInfo(loaded)
+                    val caps = parseModelCapabilities(infoText)
+                    val rate = SpeechCppNative.nativeSampleRate(loaded)
+                    synchronized(this) {
+                        if (loadEpoch == epochAtLoadStart && handle == 0L) {
+                            check(SpeechCppNative.nativeAcquire(loaded)) { "モデルの参照を取得できませんでした" }
                             handle = loaded
                             modelInfo = infoText
                             capabilities = caps
                             sampleRateCache = rate
-                            acquiredNew = true
+                            installed = true
                         }
                     }
+                    if (!installed) continue
+                    publishCapabilities()
+                    onProgress(0.07f, "モデルの準備ができました")
+                    currentCoroutineContext().ensureActive()
+                    return@withLock loaded
+                } catch (failure: Throwable) {
+                    // After publication close() owns unload; only the caller ref is ours.
+                    if (installed) SpeechCppNative.nativeRelease(loaded)
+                    throw failure
+                } finally {
+                    if (!installed) SpeechCppNative.nativeUnloadModel(loaded)
                 }
-                if (!installed) {
-                    SpeechCppNative.nativeUnloadModel(loaded)
-                    continue
-                }
-                if (!acquiredNew) {
-                    synchronized(this) {
-                        if (handle == loaded) {
-                            handle = 0L
-                            modelInfo = ""
-                            capabilities = null
-                            sampleRateCache = 0
-                        }
-                    }
-                    continue
-                }
-                caps?.let { onCapabilities?.invoke(it) }
-                onProgress(0.07f, "モデルの準備ができました")
-                return@withLock loaded
             }
             error("ensureLoaded: unreachable")
         }
@@ -746,7 +750,9 @@ class SpeechCppIrodoriEngine(
      * before a hit is trusted, and pruned to the newest [REF_CACHE_KEEP]
      * entries so stale decodes of replaced files cannot accumulate.
      */
-    private fun prepareReference(file: File): File {
+    private suspend fun prepareReference(file: File): File {
+        val caller = currentCoroutineContext()
+        caller.ensureActive()
         require(file.isFile) { "参照音声が見つかりません" }
         val pathDigest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(file.absolutePath.toByteArray(Charsets.UTF_8))
@@ -759,7 +765,8 @@ class SpeechCppIrodoriEngine(
             return out
         }
         if (out.exists()) out.delete()
-        val decoded = AudioPcm.decode(file)
+        val decoded = AudioPcm.decode(file) { caller.ensureActive() }
+        caller.ensureActive()
         require(decoded.samples.isNotEmpty()) { "参照音声をPCMに変換できませんでした" }
         val tmp = File(cacheDir, "refcache_$key.wav.tmp-${System.nanoTime()}")
         try {

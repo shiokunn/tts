@@ -35,7 +35,6 @@ struct ModelHandle {
     // speech_model) is freed only when closed && refs==0, so a concurrent
     // unload can never free memory a retained caller is still using.
     std::atomic<int> refs{1};
-    std::mutex delete_mutex;
 
     std::mutex request_mutex;
     speech_request * request = nullptr;
@@ -80,18 +79,14 @@ bool handle_retain(ModelHandle * m) {
 }
 
 void handle_release(ModelHandle * m) {
-    if (!m) return;
-    if (m->refs.fetch_sub(1, std::memory_order_relaxed) == 1) {
-        std::lock_guard<std::mutex> lock(m->delete_mutex);
-        if (m->closed && m->refs.load(std::memory_order_relaxed) == 0) {
-            if (m->model) {
-                speech_model_free(m->model);
-                m->model = nullptr;
-            }
-            delete m;
-        }
-    }
+    // Only unload drops the owner ref, after closing admission under run_mutex.
+    // Exactly one thread observes 1 -> 0. Never lock a member across delete.
+    if (!m || m->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    if (m->model) speech_model_free(m->model);
+    delete m;
 }
+
+using RetainedHandle = std::unique_ptr<ModelHandle, decltype(&handle_release)>;
 
 thread_local int g_last_status = SPEECH_OK;
 thread_local std::string g_last_error;
@@ -142,7 +137,6 @@ void append_log(const char * text) {
         // Logging must never disrupt synthesis or cross back into speech.cpp.
         return;
     }
-    __android_log_write(ANDROID_LOG_INFO, kLogTag, text);
 }
 
 void log_callback(speech_log_level level, const char * text, void *) {
@@ -158,12 +152,12 @@ void log_callback(speech_log_level level, const char * text, void *) {
 }
 
 std::string from_java(JNIEnv * env, jstring value) {
-    if (!value) return {};
+    if (!value || env->ExceptionCheck()) return {};
     const char * chars = env->GetStringUTFChars(value, nullptr);
     if (!chars) return {};
-    std::string result(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return result;
+    auto release = [env, value](const char * p) { env->ReleaseStringUTFChars(value, p); };
+    const std::unique_ptr<const char, decltype(release)> pinned(chars, release);
+    return std::string(chars);
 }
 
 ModelHandle * handle(jlong value) {
@@ -241,37 +235,30 @@ int audio_callback(const float * samples, size_t count, void * user_data) {
     auto * sink = static_cast<JniSink *>(user_data);
     if (!sink || !sink->env || !sink->callback) return 1;
     if (sink->cancel && sink->cancel->load(std::memory_order_relaxed)) return 1;
-    if (count == 0 || count > static_cast<size_t>(INT32_MAX)) return 0;
+    if (sink->env->ExceptionCheck()) return 1;
+    if (count == 0) return 0;
+    if (!samples || count > static_cast<size_t>(INT32_MAX)) return 1;
     jfloatArray array = sink->env->NewFloatArray(static_cast<jsize>(count));
     if (!array) return 1;
     sink->env->SetFloatArrayRegion(array, 0, static_cast<jsize>(count), samples);
     if (sink->env->ExceptionCheck()) {
-        sink->env->ExceptionDescribe();
-        sink->env->ExceptionClear();
         sink->env->DeleteLocalRef(array);
         return 1;
     }
     sink->env->CallVoidMethod(sink->callback, sink->on_audio, array);
     sink->env->DeleteLocalRef(array);
-    if (sink->env->ExceptionCheck()) {
-        sink->env->ExceptionDescribe();
-        sink->env->ExceptionClear();
-        return 1;
-    }
-    return 0;
+    // Callbacks are synchronous on the JNI caller thread (speech.h). Preserve
+    // the original exception for Kotlin after request cleanup, including OOM.
+    return sink->env->ExceptionCheck() ? 1 : 0;
 }
 
 int progress_callback(double done, void * user_data) {
     auto * sink = static_cast<JniSink *>(user_data);
     if (!sink || !sink->env || !sink->callback) return 1;
     if (sink->cancel && sink->cancel->load(std::memory_order_relaxed)) return 1;
+    if (sink->env->ExceptionCheck()) return 1;
     sink->env->CallVoidMethod(sink->callback, sink->on_progress, static_cast<jdouble>(done));
-    if (sink->env->ExceptionCheck()) {
-        sink->env->ExceptionDescribe();
-        sink->env->ExceptionClear();
-        return 1;
-    }
-    return 0;
+    return sink->env->ExceptionCheck() ? 1 : 0;
 }
 
 void finish_run(ModelHandle * model, speech_request * request) {
@@ -301,7 +288,6 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobject, jstring path, jint threads) {
-    speech_model * pending_model = nullptr;
     try {
     clear_error();
     if (!path) {
@@ -317,17 +303,22 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
         capture_status(status, "speech_load_params_new");
         return 0;
     }
-    speech_load_params_set_device(params, "cpu");
-    if (threads > 0) speech_load_params_set_threads(params, threads);
+    const std::unique_ptr<speech_load_params, decltype(&speech_load_params_free)>
+        params_owner(params, speech_load_params_free);
+    status = speech_load_params_set_device(params, "cpu");
+    if (status == SPEECH_OK && threads > 0) status = speech_load_params_set_threads(params, threads);
+    if (status != SPEECH_OK) {
+        capture_status(status, "speech_load_params");
+        return 0;
+    }
 
     speech_model * model = nullptr;
     status = speech_model_load(model_path.c_str(), params, &model);
-    speech_load_params_free(params);
+    std::unique_ptr<speech_model, decltype(&speech_model_free)> pending(model, speech_model_free);
     if (status != SPEECH_OK || !model) {
         capture_status(status, "speech_model_load");
         return 0;
     }
-    pending_model = model;
 
     int sample_rate = 48000;
     std::vector<std::string> voice_names;
@@ -339,6 +330,8 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     bool takes_duration_scale = false, takes_seed = false;
     speech_model_info * info = nullptr;
     if (speech_model_get_info(model, &info) == SPEECH_OK && info) {
+        const std::unique_ptr<speech_model_info, decltype(&speech_model_info_free)>
+            info_owner(info, speech_model_info_free);
         const int rate = speech_model_info_sample_rate(info);
         if (rate > 0) sample_rate = rate;
         const size_t voice_count = speech_model_info_voice_count(info);
@@ -370,7 +363,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
             }
         }
         info_known = true;
-        speech_model_info_free(info);
     }
     {
         std::string joined;
@@ -382,13 +374,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
             ANDROID_LOG_INFO, kLogTag, ("model voices: " + joined).c_str());
     }
 
-    auto * handle = new (std::nothrow) ModelHandle();
-    if (!handle) {
-        speech_model_free(model);
-        g_last_error = "out of memory creating the model handle";
-        return 0;
-    }
-    handle->model = model;
+    auto handle = std::make_unique<ModelHandle>();
     handle->sample_rate = sample_rate;
     handle->voice_names = std::move(voice_names);
     handle->info_known = info_known;
@@ -402,15 +388,17 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     handle->takes_cfg_voice_caption = takes_cfg_voice_caption;
     handle->takes_duration_scale = takes_duration_scale;
     handle->takes_seed = takes_seed;
-    pending_model = nullptr;
-    return static_cast<jlong>(reinterpret_cast<intptr_t>(handle));
+    handle->model = pending.release();
+    return static_cast<jlong>(reinterpret_cast<intptr_t>(handle.release()));
+    } catch (const std::bad_alloc &) {
+        g_last_status = SPEECH_ERROR_OUT_OF_MEMORY;
+        g_last_error.clear();
+        return 0;
     } catch (const std::exception & error) {
-        if (pending_model) speech_model_free(pending_model);
         g_last_error = std::string("nativeLoadModel: ") + error.what();
         g_last_status = SPEECH_ERROR_INTERNAL;
         return 0;
     } catch (...) {
-        if (pending_model) speech_model_free(pending_model);
         g_last_error = "nativeLoadModel: unknown C++ exception";
         g_last_status = SPEECH_ERROR_INTERNAL;
         return 0;
@@ -448,12 +436,12 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeCancel(JNIEnv *, jobject, jlon
     try {
     auto * model = handle(value);
     if (!handle_retain(model)) return;
+    const RetainedHandle retained(model, handle_release);
     model->cancel.store(true, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(model->request_mutex);
         if (model->request) speech_request_cancel(model->request);
     }
-    handle_release(model);
     } catch (...) {
         // Cancellation is best effort.
     }
@@ -466,7 +454,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
     jfloat cfg_tag, jfloat duration_scale, jlong seed, jobject callback) {
     bool run_started = false;
     speech_request * request = nullptr;
-    jobject callback_global = nullptr;
     ModelHandle * model = nullptr;
     try {
     clear_error();
@@ -490,10 +477,10 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
             g_last_error = "another synthesis is running";
             return SPEECH_ERROR_INVALID_ARGUMENT;
         }
+        model->cancel.store(false, std::memory_order_relaxed);
         model->running = true;
         run_started = true;
     }
-    model->cancel.store(false, std::memory_order_relaxed);
     {
         // Per-request timings: drop any previous call's values up front so a
         // failed/unsupported call can never surface a stale timing later.
@@ -525,19 +512,11 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
 
     JniSink sink;
     sink.env = env;
-    callback_global = env->NewGlobalRef(callback);
-    sink.callback = callback_global;
+    // Both callbacks run on this JNI thread before speech_synthesize returns.
+    sink.callback = callback;
     sink.cancel = &model->cancel;
-    if (!sink.callback) {
-        finish_run(model, request);
-        run_started = false;
-        g_last_error = "could not retain the Kotlin callback";
-        return SPEECH_ERROR_OUT_OF_MEMORY;
-    }
     jclass callback_class = env->GetObjectClass(callback);
     if (!callback_class) {
-        env->DeleteGlobalRef(callback_global);
-        callback_global = nullptr;
         finish_run(model, request);
         request = nullptr;
         run_started = false;
@@ -545,12 +524,11 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         return SPEECH_ERROR_INVALID_ARGUMENT;
     }
     sink.on_audio = env->GetMethodID(callback_class, "onAudio", "([F)V");
-    sink.on_progress = env->GetMethodID(callback_class, "onProgress", "(D)V");
+    // A failed lookup leaves a pending exception. Only cleanup JNI calls are safe then.
+    sink.on_progress = sink.on_audio && !env->ExceptionCheck()
+        ? env->GetMethodID(callback_class, "onProgress", "(D)V") : nullptr;
     env->DeleteLocalRef(callback_class);
     if (!sink.on_audio || !sink.on_progress || env->ExceptionCheck()) {
-        env->ExceptionClear();
-        env->DeleteGlobalRef(callback_global);
-        callback_global = nullptr;
         finish_run(model, request);
         request = nullptr;
         run_started = false;
@@ -559,10 +537,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
     }
 
     auto cleanup = [&]() {
-        if (callback_global) {
-            env->DeleteGlobalRef(callback_global);
-            callback_global = nullptr;
-        }
         finish_run(model, request);
         request = nullptr;
         run_started = false;
@@ -664,6 +638,10 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         speech_request_cancel(request);
     }
     const speech_status result = speech_synthesize(request, audio_callback, &sink);
+    if (env->ExceptionCheck()) {
+        cleanup();
+        return SPEECH_ERROR_INTERNAL;
+    }
     if (result != SPEECH_OK) {
         capture_status(result, "speech_synthesize");
     }
@@ -683,9 +661,13 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
     }
     cleanup();
     return result;
+    } catch (const std::bad_alloc &) {
+        if (run_started) finish_run(model, request);
+        g_last_error.clear();
+        g_last_status = SPEECH_ERROR_OUT_OF_MEMORY;
+        return SPEECH_ERROR_OUT_OF_MEMORY;
     } catch (const std::exception & error) {
         if (run_started) {
-            if (callback_global) env->DeleteGlobalRef(callback_global);
             finish_run(model, request);
         }
         g_last_error = std::string("nativeSynthesize: ") + error.what();
@@ -693,7 +675,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSynthesize(
         return SPEECH_ERROR_INTERNAL;
     } catch (...) {
         if (run_started) {
-            if (callback_global) env->DeleteGlobalRef(callback_global);
             finish_run(model, request);
         }
         g_last_error = "nativeSynthesize: unknown C++ exception";
@@ -720,6 +701,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobjec
     try {
         auto * model = handle(value);
         if (!handle_retain(model)) return env->NewStringUTF("");
+        const RetainedHandle retained(model, handle_release);
         std::string text = "arch=" + model->architecture;
         text += " stepsDefault=" + std::to_string(model->default_steps);
         text += " takesSteps=" + std::string(model->takes_steps ? "1" : "0");
@@ -729,7 +711,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobjec
         text += " takesCfgSpeaker=" + std::string(model->takes_cfg_speaker ? "1" : "0");
         text += " takesCfgVoiceCaption=" + std::string(model->takes_cfg_voice_caption ? "1" : "0");
         text += " infoKnown=" + std::string(model->info_known ? "1" : "0");
-        handle_release(model);
         return env->NewStringUTF(text.c_str());
     } catch (...) {
         return env->NewStringUTF("");
@@ -741,6 +722,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastTiming(JNIEnv * env, jobje
     try {
         auto * model = handle(value);
         if (!handle_retain(model)) return env->NewStringUTF("");
+        const RetainedHandle retained(model, handle_release);
         std::string result;
         {
             std::lock_guard<std::mutex> lock(model->timing_mutex);
@@ -756,7 +738,6 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLastTiming(JNIEnv * env, jobje
                 result = buf;
             }
         }
-        handle_release(model);
         return env->NewStringUTF(result.c_str());
     } catch (...) {
         return env->NewStringUTF("");
@@ -773,6 +754,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeSetEnv(JNIEnv * env, jobject, 
             return;
         }
         const std::string value = from_java(env, value_value);
+        if (env->ExceptionCheck()) return;
         setenv(name.c_str(), value.c_str(), 1);
     } catch (...) {
         // Experiment control is best effort.
@@ -787,14 +769,14 @@ std::mutex g_profile_mutex;
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL
-Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSetEnabled(JNIEnv *, jobject, jint enabled) {
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSetEnabled(JNIEnv *, jobject, jboolean enabled) {
     ggml_profile_set_enabled(enabled != 0 ? 1 : 0);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileReset(JNIEnv *, jobject) {
-    ggml_profile_reset();
     std::lock_guard<std::mutex> lock(g_profile_mutex);
+    ggml_profile_reset();
     g_prev_profile = {};
     g_prev_profile_valid = false;
 }
@@ -803,15 +785,15 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_dev_irodori_tts_engine_SpeechCppNative_nativeGgmlProfileSnapshot(JNIEnv * env, jobject) {
     try {
         ggml_profile_snapshot cur{};
-        ggml_profile_get(&cur);
         std::lock_guard<std::mutex> lock(g_profile_mutex);
+        ggml_profile_get(&cur);
         ggml_profile_snapshot prev = g_prev_profile_valid ? g_prev_profile : ggml_profile_snapshot{};
         g_prev_profile = cur;
         g_prev_profile_valid = true;
         // Generation change (a reset happened) or non-monotonic counters make
-        //unsigned deltas underflow into garbage: fall back to a zero baseline
+        // unsigned deltas underflow into garbage: fall back to a zero baseline
         // (whole-current-values delta) instead of wrapping.
-        if ((g_prev_profile_valid && prev.generation != cur.generation) ||
+        if (prev.generation != cur.generation ||
             cur.graphs < prev.graphs || cur.nodes < prev.nodes ||
             cur.graph_wall_ns < prev.graph_wall_ns) {
             prev = ggml_profile_snapshot{};

@@ -8,11 +8,14 @@
 
 #include "zonos3_tts.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 
 namespace {
@@ -38,12 +41,12 @@ void clear_error() {
 }
 
 std::string from_java(JNIEnv * env, jstring value) {
-    if (!value) return {};
+    if (!value || env->ExceptionCheck()) return {};
     const char * chars = env->GetStringUTFChars(value, nullptr);
     if (!chars) return {};
-    std::string result(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return result;
+    auto release = [env, value](const char * p) { env->ReleaseStringUTFChars(value, p); };
+    const std::unique_ptr<const char, decltype(release)> pinned(chars, release);
+    return std::string(chars);
 }
 
 ZonosHandle * handle(jlong value) {
@@ -59,21 +62,33 @@ struct Sink {
 
 bool emit_chunk(Sink & sink, const float * samples, size_t count) {
     // Returns false when the Kotlin callback failed or cancellation was requested.
+    if (sink.cancel->load(std::memory_order_relaxed) || sink.env->ExceptionCheck()) return false;
     jfloatArray array = sink.env->NewFloatArray(static_cast<jsize>(count));
     if (!array) return false;
     sink.env->SetFloatArrayRegion(array, 0, static_cast<jsize>(count), samples);
     if (sink.env->ExceptionCheck()) {
-        sink.env->ExceptionClear();
         sink.env->DeleteLocalRef(array);
         return false;
     }
     sink.env->CallVoidMethod(sink.callback, sink.on_audio, array);
     sink.env->DeleteLocalRef(array);
-    if (sink.env->ExceptionCheck()) {
-        sink.env->ExceptionClear();
-        return false;
-    }
-    return !(sink.cancel && sink.cancel->load(std::memory_order_relaxed));
+    return !sink.env->ExceptionCheck() && !sink.cancel->load(std::memory_order_relaxed);
+}
+
+using Audio = std::unique_ptr<float, decltype(&zonos3_tts_free_audio)>;
+using Codes = std::unique_ptr<int32_t, decltype(&zonos3_tts_free_codes)>;
+
+// PCM emission is synchronous on the original JNI thread; the argument stays
+// live for the entire call. No global callback reference is needed.
+bool prepare_sink(JNIEnv * env, jobject callback, ZonosHandle * zonos, Sink & sink) {
+    jclass cls = env->GetObjectClass(callback);
+    if (!cls) return false;
+    sink.env = env;
+    sink.callback = callback;
+    sink.cancel = &zonos->cancel;
+    sink.on_audio = env->GetMethodID(cls, "onAudio", "([F)V");
+    env->DeleteLocalRef(cls);
+    return sink.on_audio && !env->ExceptionCheck();
 }
 
 }  // namespace
@@ -102,12 +117,17 @@ Java_dev_irodori_tts_engine_ZonosNative_nativeLoadModel(
             g_last_status = kInternal;
             return 0;
         }
-        auto * result = new ZonosHandle();
+        auto result = std::make_unique<ZonosHandle>();
         result->context = pending;
         const int rate = zonos3_tts_get_sample_rate(pending);
         if (rate > 0) result->sample_rate = rate;
         pending = nullptr;
-        return static_cast<jlong>(reinterpret_cast<intptr_t>(result));
+        return static_cast<jlong>(reinterpret_cast<intptr_t>(result.release()));
+    } catch (const std::bad_alloc &) {
+        if (pending) zonos3_tts_free(pending);
+        g_last_error.clear();
+        g_last_status = kInternal;
+        return 0;
     } catch (const std::exception & error) {
         if (pending) zonos3_tts_free(pending);
         g_last_error = std::string("nativeLoadModel: ") + error.what();
@@ -151,8 +171,6 @@ extern "C" JNIEXPORT jint JNICALL
 Java_dev_irodori_tts_engine_ZonosNative_nativeSynthesize(
     JNIEnv * env, jobject, jlong value, jstring text, jlong seed, jobject callback) {
     ZonosHandle * zonos = nullptr;
-    jobject callback_global = nullptr;
-    bool synth_locked = false;
     try {
         clear_error();
         zonos = handle(value);
@@ -164,47 +182,21 @@ Java_dev_irodori_tts_engine_ZonosNative_nativeSynthesize(
             g_last_error = "callback is null";
             return kInvalidArgument;
         }
-        zonos->synth_mutex.lock();
-        synth_locked = true;
+        const std::lock_guard<std::mutex> lock(zonos->synth_mutex);
         zonos->cancel.store(false, std::memory_order_relaxed);
 
         const std::string native_text = from_java(env, text);
         if (env->ExceptionCheck() || native_text.empty()) {
-            if (synth_locked) zonos->synth_mutex.unlock();
             g_last_error = "text is empty or unreadable";
             return kInvalidArgument;
         }
         zonos3_tts_set_seed(zonos->context, static_cast<uint32_t>(seed));
 
-        callback_global = env->NewGlobalRef(callback);
-        if (!callback_global) {
-            zonos->synth_mutex.unlock();
-            g_last_error = "could not retain the Kotlin callback";
-            return kInternal;
-        }
         Sink sink;
-        sink.env = env;
-        sink.callback = callback_global;
-        sink.cancel = &zonos->cancel;
-        jclass callback_class = env->GetObjectClass(callback_global);
-        if (!callback_class) {
-            env->DeleteGlobalRef(callback_global);
-            zonos->synth_mutex.unlock();
-            g_last_error = "could not inspect the Kotlin callback";
-            return kInvalidArgument;
-        }
-        sink.on_audio = env->GetMethodID(callback_class, "onAudio", "([F)V");
-        env->DeleteLocalRef(callback_class);
-        if (!sink.on_audio || env->ExceptionCheck()) {
-            env->ExceptionClear();
-            env->DeleteGlobalRef(callback_global);
-            zonos->synth_mutex.unlock();
-            g_last_error = "Kotlin callback has no onAudio method";
-            return kInvalidArgument;
-        }
+        if (!prepare_sink(env, callback, zonos, sink)) return kInvalidArgument;
 
         int n_samples = 0;
-        float * pcm = zonos3_tts_synthesize(zonos->context, native_text.c_str(), &n_samples);
+        Audio pcm(zonos3_tts_synthesize(zonos->context, native_text.c_str(), &n_samples), zonos3_tts_free_audio);
         bool cancelled = zonos->cancel.load(std::memory_order_relaxed);
         jint result = kOk;
         if (!pcm || n_samples <= 0) {
@@ -216,32 +208,28 @@ Java_dev_irodori_tts_engine_ZonosNative_nativeSynthesize(
             size_t offset = 0;
             while (offset < static_cast<size_t>(n_samples)) {
                 const size_t count = std::min(kChunk, static_cast<size_t>(n_samples) - offset);
-                if (!emit_chunk(sink, pcm + offset, count)) {
+                if (!emit_chunk(sink, pcm.get() + offset, count)) {
                     cancelled = true;
                     break;
                 }
                 offset += count;
             }
-            zonos3_tts_free_audio(pcm);
             if (cancelled) {
                 g_last_error = "cancelled";
                 g_last_status = kCancelled;
                 result = kCancelled;
             }
         }
-        env->DeleteGlobalRef(callback_global);
-        zonos->synth_mutex.unlock();
-        synth_locked = false;
         return result;
+    } catch (const std::bad_alloc &) {
+        g_last_error.clear();
+        g_last_status = kInternal;
+        return kInternal;
     } catch (const std::exception & error) {
-        if (callback_global) env->DeleteGlobalRef(callback_global);
-        if (synth_locked && zonos) zonos->synth_mutex.unlock();
         g_last_error = std::string("nativeSynthesize: ") + error.what();
         g_last_status = kInternal;
         return kInternal;
     } catch (...) {
-        if (callback_global) env->DeleteGlobalRef(callback_global);
-        if (synth_locked && zonos) zonos->synth_mutex.unlock();
         g_last_error = "nativeSynthesize: unknown C++ exception";
         g_last_status = kInternal;
         return kInternal;
@@ -259,8 +247,6 @@ extern "C" JNIEXPORT jint JNICALL
 Java_dev_irodori_tts_engine_ZonosNative_nativeSynthesizeSplit(
     JNIEnv * env, jobject, jlong value, jstring text, jlong seed, jobject callback) {
     ZonosHandle * zonos = nullptr;
-    jobject callback_global = nullptr;
-    bool synth_locked = false;
     try {
         clear_error();
         zonos = handle(value);
@@ -272,99 +258,67 @@ Java_dev_irodori_tts_engine_ZonosNative_nativeSynthesizeSplit(
             g_last_error = "callback is null";
             return kInvalidArgument;
         }
-        zonos->synth_mutex.lock();
-        synth_locked = true;
+        const std::lock_guard<std::mutex> lock(zonos->synth_mutex);
         zonos->cancel.store(false, std::memory_order_relaxed);
 
         const std::string native_text = from_java(env, text);
         if (env->ExceptionCheck() || native_text.empty()) {
-            zonos->synth_mutex.unlock();
             g_last_error = "text is empty or unreadable";
             return kInvalidArgument;
         }
         zonos3_tts_set_seed(zonos->context, static_cast<uint32_t>(seed));
 
-        callback_global = env->NewGlobalRef(callback);
-        if (!callback_global) {
-            zonos->synth_mutex.unlock();
-            g_last_error = "could not retain the Kotlin callback";
-            return kInternal;
-        }
         Sink sink;
-        sink.env = env;
-        sink.callback = callback_global;
-        sink.cancel = &zonos->cancel;
-        jclass callback_class = env->GetObjectClass(callback_global);
-        if (!callback_class) {
-            env->DeleteGlobalRef(callback_global);
-            zonos->synth_mutex.unlock();
-            g_last_error = "could not inspect the Kotlin callback";
-            return kInvalidArgument;
-        }
-        sink.on_audio = env->GetMethodID(callback_class, "onAudio", "([F)V");
-        env->DeleteLocalRef(callback_class);
-        if (!sink.on_audio || env->ExceptionCheck()) {
-            env->ExceptionClear();
-            env->DeleteGlobalRef(callback_global);
-            zonos->synth_mutex.unlock();
-            g_last_error = "Kotlin callback has no onAudio method";
-            return kInvalidArgument;
-        }
+        if (!prepare_sink(env, callback, zonos, sink)) return kInvalidArgument;
 
         int out_frames = 0, out_eos = -1, out_prefill = 0;
-        int32_t * codes = zonos3_tts_generate_codes(zonos->context, native_text.c_str(),
-                                                    &out_frames, &out_eos, &out_prefill);
+        Codes codes(zonos3_tts_generate_codes(zonos->context, native_text.c_str(),
+                                              &out_frames, &out_eos, &out_prefill), zonos3_tts_free_codes);
         bool cancelled = zonos->cancel.load(std::memory_order_relaxed);
         jint result = kOk;
-        float * pcm = nullptr;
+        Audio pcm(nullptr, zonos3_tts_free_audio);
         int n_samples = 0;
         if (!codes) {
             g_last_error = "zonos3_tts_generate_codes failed";
             g_last_status = kInternal;
             result = kInternal;
         } else if (!cancelled) {
-            pcm = zonos3_tts_decode_codes(zonos->context, codes, out_frames, out_eos,
-                                          out_prefill, &n_samples);
-            zonos3_tts_free_codes(codes);
+            pcm.reset(zonos3_tts_decode_codes(zonos->context, codes.get(), out_frames, out_eos,
+                                              out_prefill, &n_samples));
+            codes.reset();
             if (!pcm || n_samples <= 0) {
                 g_last_error = "zonos3_tts_decode_codes failed";
                 g_last_status = kInternal;
                 result = kInternal;
             }
-        } else {
-            zonos3_tts_free_codes(codes);
         }
-        if (pcm) {
+        if (pcm && n_samples > 0) {
             constexpr size_t kChunk = 8192;
             size_t offset = 0;
             while (offset < static_cast<size_t>(n_samples)) {
                 const size_t count = std::min(kChunk, static_cast<size_t>(n_samples) - offset);
-                if (!emit_chunk(sink, pcm + offset, count)) {
+                if (!emit_chunk(sink, pcm.get() + offset, count)) {
                     cancelled = true;
                     break;
                 }
                 offset += count;
             }
-            zonos3_tts_free_audio(pcm);
         }
         if (cancelled) {
             g_last_error = "cancelled";
             g_last_status = kCancelled;
             result = kCancelled;
         }
-        env->DeleteGlobalRef(callback_global);
-        zonos->synth_mutex.unlock();
-        synth_locked = false;
         return result;
+    } catch (const std::bad_alloc &) {
+        g_last_error.clear();
+        g_last_status = kInternal;
+        return kInternal;
     } catch (const std::exception & error) {
-        if (callback_global) env->DeleteGlobalRef(callback_global);
-        if (synth_locked && zonos) zonos->synth_mutex.unlock();
         g_last_error = std::string("nativeSynthesizeSplit: ") + error.what();
         g_last_status = kInternal;
         return kInternal;
     } catch (...) {
-        if (callback_global) env->DeleteGlobalRef(callback_global);
-        if (synth_locked && zonos) zonos->synth_mutex.unlock();
         g_last_error = "nativeSynthesizeSplit: unknown C++ exception";
         g_last_status = kInternal;
         return kInternal;

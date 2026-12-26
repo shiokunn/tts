@@ -8,7 +8,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.max
+import java.io.IOException
 
 /**
  * Converts the app's reference audio (WAV, m4a, mp3, ...) to mono float PCM.
@@ -24,11 +24,18 @@ object AudioPcm {
             get() = if (sampleRate > 0) samples.size * 1000L / sampleRate else 0L
     }
 
-    fun decode(file: File, maxSeconds: Int = 120): Decoded {
+    fun decode(file: File, maxSeconds: Int = 120, checkActive: () -> Unit = {}): Decoded {
+        require(maxSeconds > 0)
+        checkActive()
         require(file.isFile) { "参照音声が見つかりません: ${file.name}" }
-        val wav = runCatching { decodeWav(file, maxSeconds) }.getOrNull()
+        val wav = try {
+            decodeWav(file, maxSeconds, checkActive)
+        } catch (_: IOException) {
+            null
+        }
         if (wav != null && wav.samples.isNotEmpty()) return wav
-        return decodeWithMediaCodec(file, maxSeconds)
+        checkActive()
+        return decodeWithMediaCodec(file, maxSeconds, checkActive)
     }
 
     private data class WavFormat(
@@ -40,7 +47,7 @@ object AudioPcm {
         val dataSize: Long,
     )
 
-    private fun decodeWav(file: File, maxSeconds: Int): Decoded? {
+    private fun decodeWav(file: File, maxSeconds: Int, checkActive: () -> Unit): Decoded? {
         RandomAccessFile(file, "r").use { raf ->
             if (raf.length() < 12) return null
             val header = ByteArray(12)
@@ -50,6 +57,7 @@ object AudioPcm {
             var position = 12L
             val chunkHeader = ByteArray(8)
             while (position + 8 <= raf.length()) {
+                checkActive()
                 raf.seek(position)
                 raf.readFully(chunkHeader)
                 val id = String(chunkHeader, 0, 4)
@@ -90,16 +98,27 @@ object AudioPcm {
 
             val bytesPerSample = f.bitsPerSample / 8
             val frameBytes = bytesPerSample * f.channels
-            val maxFrames = max(1, minOf(f.dataSize / frameBytes, maxSeconds.toLong() * f.sampleRate))
+            val maxFrames = minOf(f.dataSize / frameBytes, maxSeconds.toLong() * f.sampleRate)
+            if (maxFrames == 0L) return null
+            require(maxFrames <= Int.MAX_VALUE) { "参照音声が大きすぎます" }
             val out = FloatArray(maxFrames.toInt())
-            val frame = ByteArray(frameBytes)
+            // Only read complete interleaved frames. Never consume RIFF padding.
+            val blockFrames = minOf(out.size, 32 * 1024 / frameBytes)
+            val frame = ByteArray(blockFrames * frameBytes)
             raf.seek(f.dataOffset)
             var written = 0
+            var cursor = 0
+            var available = 0
             while (written < out.size) {
-                if (raf.read(frame) != frameBytes) break
+                if (cursor == available) {
+                    checkActive()
+                    available = minOf(blockFrames, out.size - written) * frameBytes
+                    raf.readFully(frame, 0, available)
+                    cursor = 0
+                }
                 var mono = 0f
                 for (channel in 0 until f.channels) {
-                    val offset = channel * bytesPerSample
+                    val offset = cursor + channel * bytesPerSample
                     val raw = when {
                         f.formatTag == 3 && f.bitsPerSample == 32 ->
                             Float.fromBits(leInt(frame, offset))
@@ -121,13 +140,13 @@ object AudioPcm {
                     mono += if (raw.isFinite()) raw else 0f
                 }
                 out[written++] = (mono / f.channels).coerceIn(-1f, 1f)
+                cursor += frameBytes
             }
-            if (written == 0) return null
-            return Decoded(out.copyOf(written), f.sampleRate)
+            return Decoded(out, f.sampleRate)
         }
     }
 
-    private fun decodeWithMediaCodec(file: File, maxSeconds: Int): Decoded {
+    private fun decodeWithMediaCodec(file: File, maxSeconds: Int, checkActive: () -> Unit): Decoded {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -151,7 +170,8 @@ object AudioPcm {
             var channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             var encoding = AudioFormat.ENCODING_PCM_16BIT
             val maxFrames = maxSeconds.toLong() * sampleRate
-            val out = FloatArray(maxFrames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            require(maxFrames <= Int.MAX_VALUE) { "参照音声が大きすぎます" }
+            val out = FloatArray(maxFrames.toInt())
             var written = 0
 
             codec = MediaCodec.createDecoderByType(mime)
@@ -160,11 +180,12 @@ object AudioPcm {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            while (!outputDone) {
+            while (!outputDone && written < out.size) {
+                checkActive()
                 if (!inputDone) {
                     val index = codec.dequeueInputBuffer(10_000)
                     if (index >= 0) {
-                        val buffer = codec.getInputBuffer(index) ?: continue
+                        val buffer = checkNotNull(codec.getInputBuffer(index)) { "音声入力バッファを取得できません" }
                         val size = extractor.readSampleData(buffer, 0)
                         if (size < 0) {
                             codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -188,17 +209,16 @@ object AudioPcm {
                     }
                     else -> {
                         if (index >= 0) {
-                            val buffer = codec.getOutputBuffer(index)
-                            if (buffer != null && info.size > 0) {
-                                buffer.position(info.offset)
-                                buffer.limit(info.offset + info.size)
-                                val remaining = ((maxFrames - written) * channels * bytesPerSample(encoding))
-                                    .coerceAtMost(Int.MAX_VALUE.toLong())
-                                    .toInt()
-                                val limit = minOf(info.size, remaining)
-                                written += appendPcm(buffer, limit, encoding, channels, out, written, maxFrames)
+                            try {
+                                if (info.size > 0) {
+                                    val buffer = checkNotNull(codec.getOutputBuffer(index)) { "音声出力バッファを取得できません" }
+                                    buffer.limit(info.offset + info.size)
+                                    buffer.position(info.offset)
+                                    written += appendPcm(buffer, encoding, channels, out, written)
+                                }
+                            } finally {
+                                codec.releaseOutputBuffer(index, false)
                             }
-                            codec.releaseOutputBuffer(index, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                                 outputDone = true
                             }
@@ -207,7 +227,7 @@ object AudioPcm {
                 }
             }
             if (written == 0) error("参照音声をPCMに変換できませんでした")
-            return Decoded(out.copyOf(written), sampleRate)
+            return Decoded(if (written == out.size) out else out.copyOf(written), sampleRate)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -222,37 +242,34 @@ object AudioPcm {
         else -> 2L
     }
 
-    private fun appendPcm(
+    internal fun appendPcm(
         buffer: ByteBuffer,
-        byteLimit: Int,
         encoding: Int,
         channels: Int,
         out: FloatArray,
         start: Int,
-        maxFrames: Long,
     ): Int {
-        val bytes = ByteArray(byteLimit)
-        buffer.get(bytes)
-        val order = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // Absolute reads from the dequeued range; no buffer survives releaseOutputBuffer.
+        val base = buffer.position()
+        val order = buffer.order(ByteOrder.LITTLE_ENDIAN)
         val bytesPer = bytesPerSample(encoding).toInt()
-        val frames = minOf(byteLimit / (bytesPer * channels), out.size - start)
+        val frames = minOf(buffer.remaining() / bytesPer / channels, out.size - start)
         var written = 0
         for (frame in 0 until frames) {
             var mono = 0f
             for (channel in 0 until channels) {
-                val offset = (frame * channels + channel) * bytesPer
+                val offset = base + (frame * channels + channel) * bytesPer
                 val sample = when (encoding) {
                     AudioFormat.ENCODING_PCM_8BIT ->
-                        ((bytes[offset].toInt() and 0xff) - 128) / 128f
+                        ((order.get(offset).toInt() and 0xff) - 128) / 128f
                     AudioFormat.ENCODING_PCM_FLOAT -> order.getFloat(offset)
                     AudioFormat.ENCODING_PCM_32BIT -> order.getInt(offset) / 2147483648f
                     else -> order.getShort(offset) / 32768f
                 }
-                mono += sample
+                mono += if (sample.isFinite()) sample else 0f
             }
             out[start + written] = (mono / channels).coerceIn(-1f, 1f)
             written++
-            if (start + written >= maxFrames) break
         }
         return written
     }
@@ -271,34 +288,43 @@ object AudioPcm {
 class MonoWavWriter(private val file: File, private val sampleRate: Int) {
 
     private val raf: RandomAccessFile
+    private val pcmBuffer = ByteArray(32 * 1024)
     private var frames = 0L
 
     init {
         require(sampleRate > 0) { "invalid sample rate" }
         file.parentFile?.mkdirs()
         raf = RandomAccessFile(file, "rw")
-        raf.setLength(0)
-        writeHeader(0)
+        try {
+            raf.setLength(0)
+            writeHeader(0)
+        } catch (failure: Throwable) {
+            runCatching { raf.close() }
+            throw failure
+        }
     }
 
     @Synchronized
     fun write(samples: FloatArray) {
         if (samples.isEmpty()) return
-        val bytes = ByteArray(samples.size * 2)
+        val bytes = pcmBuffer
         var offset = 0
         for (sample in samples) {
             val value = (sample.coerceIn(-1f, 1f) * 32767f).toInt()
             bytes[offset++] = (value and 0xff).toByte()
             bytes[offset++] = ((value shr 8) and 0xff).toByte()
+            if (offset == bytes.size) {
+                raf.write(bytes)
+                offset = 0
+            }
         }
-        raf.write(bytes)
+        if (offset > 0) raf.write(bytes, 0, offset)
         frames += samples.size
     }
 
     @Synchronized
     fun finish(): Long {
-        writeHeader(frames * 2)
-        raf.close()
+        raf.use { writeHeader(frames * 2) }
         return frames
     }
 

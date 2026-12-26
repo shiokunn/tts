@@ -127,7 +127,12 @@ class AudioPlayer(
             listOf("switching=$switching", "queue_index=${index + 1}/${queue.size}"),
         )
 
-        val player = MediaPlayer()
+        val player = try {
+            MediaPlayer()
+        } catch (e: Exception) {
+            failBeforePrepare(item, targetQueue, targetIndex, "再生機器を初期化できませんでした")
+            return
+        }
         mediaPlayer = player
         try {
             player.setAudioAttributes(audioAttributes)
@@ -531,11 +536,9 @@ class AudioPlayer(
     fun release() = stop()
 
     private fun failPlayback(player: MediaPlayer, message: String) {
-        if (mediaPlayer === player) {
-            releaseMediaPlayer()
-        } else {
-            runCatching { player.release() }
-        }
+        // A replaced player was already released; its failure must not stop the new item.
+        if (mediaPlayer !== player) return
+        releaseMediaPlayer()
         pausedForFocusLoss = false
         ducked = false
         bufferingStartedAtMs = 0L
@@ -559,9 +562,7 @@ class AudioPlayer(
         pendingSeekMs = null
         seekStartedAtMs = 0L
         if (player != null) {
-            runCatching {
-                if (player.isPlaying) player.stop()
-            }
+            // release is valid even during prepareAsync; querying/stopping is not safe there.
             runCatching { player.release() }
         }
     }

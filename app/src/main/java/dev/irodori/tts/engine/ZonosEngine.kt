@@ -6,9 +6,12 @@ import dev.irodori.tts.core.ModelPackManager
 import dev.irodori.tts.core.PackState
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,8 +35,12 @@ class ZonosEngine(
     override val label: String = "ZONOS3-Mini (CrispASR)"
     override val isStub: Boolean = false
 
-    private val loadMutex = Mutex()
+    // A raw ZONOS handle has no native refcount. Hold this across the entire
+    // borrow, including sample-rate lookup and the interval before JNI locks.
     private val synthesisMutex = Mutex()
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var loadEpoch = 0L
+    private var retired = 0L
 
     /** DEBUG-ONLY (BenchmarkRunner): overrides load thread count; null = auto. */
     @Volatile
@@ -53,7 +60,12 @@ class ZonosEngine(
     override suspend fun preload() {
         if (!ZonosNative.available) return
         if (modelFiles() == null) return
-        runCatching { ensureLoaded { _, _ -> } }
+        withContext(Dispatchers.IO) {
+            synthesisMutex.withLock {
+                runCatching { ensureLoaded { _, _ -> } }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
+        }
     }
 
     override suspend fun synthesize(
@@ -72,11 +84,15 @@ class ZonosEngine(
             val output = File(generatedDir, "zonos_${System.currentTimeMillis()}.wav")
             val writer = MonoWavWriter(output, sampleRate)
             try {
+                val context = currentCoroutineContext()
                 val callback = object : ZonosNative.Callback {
                     override fun onAudio(samples: FloatArray) {
+                        context.ensureActive()
                         writer.write(samples)
                     }
                 }
+                context.ensureActive()
+                checkCurrent(modelHandle)
                 val status = if (experimentalSplitDecode) {
                     ZonosNative.nativeSynthesizeSplit(
                         handle = modelHandle,
@@ -92,10 +108,9 @@ class ZonosEngine(
                         callback = callback,
                     )
                 }
+                context.ensureActive()
+                checkCurrent(modelHandle)
                 if (status == 1) {
-                    if (!currentCoroutineContext().isActive) {
-                        throw CancellationException("zonos3 の生成をキャンセルしました")
-                    }
                     throw IllegalStateException(
                         ZonosNative.errorMessage("zonos3 の生成がキャンセルされました"),
                     )
@@ -139,50 +154,54 @@ class ZonosEngine(
 
     @Synchronized
     override fun close() {
+        loadEpoch++
         val current = handle
         handle = 0L
-        if (current != 0L && ZonosNative.available) {
-            runCatching { ZonosNative.nativeUnloadModel(current) }
+        if (current != 0L) {
+            retired = current
+            ZonosNative.nativeCancel(current)
+            closeScope.launch { synthesisMutex.withLock { drainRetired() } }
         }
     }
 
+    @Synchronized
+    private fun checkCurrent(borrowed: Long) {
+        if (borrowed != handle) throw CancellationException("ZONOS3-Miniのモデルが変更されました")
+    }
+
+    // Only called on IO while holding synthesisMutex. A queued load may win
+    // the mutex before the close job; either must free the previous model first.
+    private fun drainRetired() {
+        val stale = synchronized(this) { retired.also { retired = 0L } }
+        if (stale != 0L) ZonosNative.nativeUnloadModel(stale)
+    }
+
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
-        val existing = synchronized(this) { handle }
-        if (existing != 0L) return existing
-        return loadMutex.withLock {
-            val already = synchronized(this) { handle }
-            if (already != 0L) return@withLock already
-            val (backbone, codec) = modelFiles()
-                ?: error("ZONOS3-Miniのファイルがありません。対応モデルからダウンロードしてください。")
-            onProgress(0.01f, "モデルを読み込んでいます")
-            val loaded = withContext(Dispatchers.IO) {
-                val threads = engineLoadThreads(benchLoadThreads)
-                val value = ZonosNative.nativeLoadModel(
-                    backbone.absolutePath,
-                    codec.absolutePath,
-                    threads,
-                )
-                if (value == 0L) {
-                    throw IllegalStateException(
-                        ZonosNative.errorMessage("ZONOS3-Miniを読み込めませんでした"),
-                    )
-                }
-                value
-            }
-            val installed = synchronized(this) {
-                if (handle != 0L) {
-                    false
-                } else {
-                    handle = loaded
-                    true
-                }
-            }
-            if (!installed) {
-                ZonosNative.nativeUnloadModel(loaded)
-                error("エンジンが閉じられたためモデルを解放しました")
+        val epoch = synchronized(this) {
+            if (handle != 0L) return handle
+            loadEpoch
+        }
+        drainRetired()
+        currentCoroutineContext().ensureActive()
+        val (backbone, codec) = modelFiles()
+            ?: error("ZONOS3-Miniのファイルがありません。対応モデルからダウンロードしてください。")
+        onProgress(0.01f, "モデルを読み込んでいます")
+        val loaded = ZonosNative.nativeLoadModel(
+            backbone.absolutePath, codec.absolutePath, engineLoadThreads(benchLoadThreads),
+        )
+        check(loaded != 0L) { ZonosNative.errorMessage("ZONOS3-Miniを読み込めませんでした") }
+        var installed = false
+        try {
+            currentCoroutineContext().ensureActive()
+            synchronized(this) {
+                if (epoch != loadEpoch) throw CancellationException("ZONOS3-Miniのモデルが変更されました")
+                handle = loaded
+                installed = true
             }
             onProgress(0.07f, "モデルの準備ができました")
-            loaded
+            return loaded
+        } finally {
+            if (!installed) ZonosNative.nativeUnloadModel(loaded)
         }
     }
 
