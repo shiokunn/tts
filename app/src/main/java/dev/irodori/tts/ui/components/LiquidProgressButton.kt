@@ -195,7 +195,7 @@ fun LiquidGenerateButton(
                         )
                         Spacer(Modifier.size(9.dp))
                         Text(
-                            text = if (enabled) "生成完了 ・ もう一度" else "テキストを入力してください",
+                            text = if (enabled) "もう一度生成" else "テキストを入力してください",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = contentColor,

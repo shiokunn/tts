@@ -111,7 +111,7 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(DesignTokens.CardCorner),
     strong: Boolean = false,
-    padding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+    padding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dark = LocalIsDarkTheme.current
@@ -128,7 +128,7 @@ fun GlassCard(
             .background(glassFill(strong), shape)
             .border(BorderStroke(1.dp, glassBorder()), shape)
             .padding(padding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
 }
@@ -219,7 +219,7 @@ fun GlassButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

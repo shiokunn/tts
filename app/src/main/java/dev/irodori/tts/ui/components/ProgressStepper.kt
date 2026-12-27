@@ -38,19 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.animation.animateColorAsState
 import dev.irodori.tts.ui.theme.DesignTokens
 
-private data class PipelineStep(val label: String, val threshold: Float)
+private val pipeline = listOf("準備", "生成", "復号", "出力")
 
-private val Pipeline = listOf(
-    PipelineStep("正規化", 0.04f),
-    PipelineStep("分割", 0.09f),
-    PipelineStep("条件", 0.17f),
-    PipelineStep("参照", 0.25f),
-    PipelineStep("拡散", 0.31f),
-    PipelineStep("デコード", 0.73f),
-    PipelineStep("出力", 0.88f),
-)
-
-/** Horizontal dot-and-line stepper for the stub pipeline. */
 @Composable
 fun ProgressStepper(
     progress: Float,
@@ -58,11 +47,16 @@ fun ProgressStepper(
     modifier: Modifier = Modifier,
 ) {
     val safeProgress = progress.coerceIn(0f, 1f)
-    GlassCard(
-        modifier = modifier,
-    ) {
+    val current = when {
+        stage.contains("出力") || stage.contains("完了") || stage.contains("確認") -> 3
+        stage.contains("復号") -> 2
+        stage.contains("生成") -> 1
+        else -> 0
+    }
+    val steps = if (stage.contains("端末TTS")) listOf("準備", "読み上げ", "確認") else pipeline
+    androidx.compose.foundation.layout.Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("PIPELINE")
+            SectionLabel("音声を生成中")
             Spacer(Modifier.weight(1f))
             Text(
                 text = "${(safeProgress * 100).toInt()}%",
@@ -75,13 +69,12 @@ fun ProgressStepper(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Pipeline.forEachIndexed { index, step ->
-                val done = safeProgress > step.threshold
-                val active = !done &&
-                    (index == 0 || safeProgress >= Pipeline[index - 1].threshold)
+            steps.forEachIndexed { index, _ ->
+                val done = index < current
+                val active = index == current
                 StepDot(done = done, active = active)
-                if (index != Pipeline.lastIndex) {
-                    val lineActive = safeProgress > Pipeline[index + 1].threshold
+                if (index != steps.lastIndex) {
+                    val lineActive = done
                     val lineColor by animateColorAsState(
                         targetValue = if (lineActive) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
@@ -101,18 +94,17 @@ fun ProgressStepper(
             }
         }
         Row(Modifier.fillMaxWidth()) {
-            Pipeline.forEachIndexed { index, step ->
-                val done = safeProgress > step.threshold
+            steps.forEachIndexed { index, step ->
                 Text(
-                    text = step.label,
+                    text = step,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelSmall,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    color = if (done || safeProgress >= step.threshold) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                    color = if (index == current) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
             }

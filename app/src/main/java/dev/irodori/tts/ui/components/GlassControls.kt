@@ -180,7 +180,7 @@ fun GlassSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(48.dp)
             .then(if (enabled) Modifier else Modifier.alpha(0.38f))
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .semantics {

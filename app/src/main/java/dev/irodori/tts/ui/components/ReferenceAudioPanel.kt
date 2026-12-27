@@ -60,16 +60,16 @@ fun ReferenceAudioPanel(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "参照音声（ボイスクローン）",
+            text = if (reference == null) "参照音声 · 未設定" else "参照音声 · 設定済み",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "任意・最大120秒。\n声質を参照音声から決めます。",
+            text = "任意・最大120秒。設定すると声質の指定より優先します。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -105,18 +105,20 @@ fun ReferenceAudioPanel(
             }
 
             reference == null -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton(
-                    label = "音声ファイルを選択",
+                    label = "ファイル選択",
                     icon = Icons.Rounded.FolderOpen,
                     onClick = onPickAudio,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
                 GlassButton(
-                    label = "録音を開始",
+                    label = "録音",
                     icon = Icons.Rounded.Mic,
                     onClick = onRecord,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
+                }
             }
 
             else -> {
@@ -162,7 +164,7 @@ fun ReferenceAudioPanel(
         }
 
         Text(
-            text = "speech.cpp では参照音声を話者条件（voice）として使います。\n未指定ならVoiceキャプションで声を指定できます。",
+            text = "本人または使用許可を得た音声だけをお使いください。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
