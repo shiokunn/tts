@@ -51,7 +51,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -186,9 +185,12 @@ fun GenerateScreen(
             val prompt = vm.composedPrompt()
             TagPreviewSheet(
                 prompt = prompt,
+                body = ui.text.text,
+                placements = ui.placements,
+                globals = ui.globalTags,
+                segments = vm.previewSegments(prompt),
                 tagsSkipped = ui.tagsSkipped,
                 legacyUnsupportedTags = ui.legacyUnsupportedTags,
-                segmentCountBefore = ui.placements.size,
                 onDismiss = { previewOpen = false },
                 onContinue = if (ui.step == 2) {
                     {
@@ -237,12 +239,7 @@ fun GenerateScreen(
                     onCancelLlmModelTransfer = vm::cancelLlmModelDownload,
                     generateDraft = vm::generateThemeDraft,
                     onApplyDraft = { text, tagLabel ->
-                        vm.onTextChange(
-                            TextFieldValue(
-                                text = text,
-                                selection = androidx.compose.ui.text.TextRange(text.length),
-                            ),
-                        )
+                        vm.replaceBody(text)
                         if (tagLabel != null) {
                             TagCatalog.quickTags.firstOrNull {
                                 it.label == tagLabel || it.displayLabel == tagLabel
@@ -302,20 +299,8 @@ private fun InputStep(
                     }
                 },
                 actions = {
-                    GlassIconButton(
-                        icon = Icons.Rounded.Newspaper,
-                        contentDescription = "リリース情報",
-                        onClick = { onInfoPage(InfoPage.ReleaseNotes) },
-                        size = 44.dp,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    GlassIconButton(
-                        icon = Icons.Rounded.Layers,
-                        contentDescription = "対応モデル",
-                        onClick = { onInfoPage(InfoPage.SupportedModels) },
-                        size = 44.dp,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
+                    TextButton(onClick = { onInfoPage(InfoPage.ReleaseNotes) }) { Text("更新情報") }
+                    TextButton(onClick = { onInfoPage(InfoPage.SupportedModels) }) { Text("モデル") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
@@ -349,20 +334,21 @@ private fun InputStep(
                     )
                 }
                 item {
-                    GlassCard {
-                        SectionTitle(title = "本文")
-                        Spacer(Modifier.height(10.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${text.length}文字 · タグ $heldTagCount", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            EditHistoryButtons(ui.canUndo, ui.canRedo, vm::undoTagEdit, vm::redoTagEdit)
+                            TextButton(onClick = { vm.replaceBody("") }, enabled = text.isNotEmpty()) { Text("クリア") }
+                        }
                         GlassTextArea(
                             value = ui.text,
                             onValueChange = vm::onTextChange,
                             placeholder = "ここに文章を入力…",
-                            minLines = 9,
-                            maxLines = 16,
+                            minLines = 12,
+                            maxLines = 22,
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            GlassPill(text = "${text.length} 文字 ・ タグ $heldTagCount 個")
-                            Spacer(Modifier.width(8.dp))
                             if (containsTagSyntax) {
                                 GlassPill(text = "貼り付けタグを自動抽出", accent = true)
                             }
@@ -412,7 +398,7 @@ private fun InputStep(
                     padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     GlassButton(
-                        label = "次へ：タグ編集",
+                        label = "次へ  ·  タグを編集",
                         icon = Icons.Rounded.EditNote,
                         accent = true,
                         enabled = text.isNotBlank(),

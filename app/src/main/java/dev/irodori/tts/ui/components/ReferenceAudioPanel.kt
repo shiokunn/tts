@@ -27,10 +27,15 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,6 +61,24 @@ fun ReferenceAudioPanel(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showHelp by remember { mutableStateOf(false) }
+    if (showHelp) {
+        AlertDialog(
+            onDismissRequest = { showHelp = false },
+            title = { Text("参照音声について") },
+            text = {
+                Text(
+                    "speech.cpp では、参照音声を話者条件（voice）として使用します。" +
+                        "未指定の場合は声質キャプションで声を指定できます。" +
+                        "参照音声は最大120秒まで利用でき、指定時は声質キャプションより優先されます。" +
+                        "本人または使用許可を得た音声だけをお使いください。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelp = false }) { Text("閉じる") }
+            },
+        )
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -63,11 +86,15 @@ fun ReferenceAudioPanel(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = if (reference == null) "参照音声 · 未設定" else "参照音声 · 設定済み",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (reference == null) "参照音声 · 未設定" else "参照音声 · 設定済み",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { showHelp = true }) { Text("ヘルプ") }
+        }
         Text(
             text = "任意・最大120秒。設定すると声質の指定より優先します。",
             style = MaterialTheme.typography.bodyMedium,

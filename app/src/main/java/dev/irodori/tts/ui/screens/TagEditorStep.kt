@@ -416,22 +416,6 @@ fun TagEditorStep(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("元に戻す") },
-                                enabled = ui.canUndo,
-                                onClick = {
-                                    menuOpen = false
-                                    vm.undoTagEdit()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("やり直す") },
-                                enabled = ui.canRedo,
-                                onClick = {
-                                    menuOpen = false
-                                    vm.redoTagEdit()
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text("タグの使い方") },
                                 onClick = {
                                     menuOpen = false
@@ -637,13 +621,6 @@ fun TagEditorStep(
                                                 vm.addInlineTag(armed, body.length)
                                                 armedInline = null
                                             },
-                                        )
-                                    }
-                                    if (ui.tokenSource == "lucene" && !ui.tokenizing) {
-                                        Text(
-                                            text = "単語境界: 辞書",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                         )
                                     }
                                 }
@@ -861,18 +838,7 @@ fun TagEditorStep(
                             }
                             else -> {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    GlassButton(
-                                        label = "元に戻す",
-                                        enabled = ui.canUndo,
-                                        onClick = vm::undoTagEdit,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    GlassButton(
-                                        label = "やり直す",
-                                        enabled = ui.canRedo,
-                                        onClick = vm::redoTagEdit,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    EditHistoryButtons(ui.canUndo, ui.canRedo, vm::undoTagEdit, vm::redoTagEdit)
                                     GlassButton(
                                         label = "配置一覧",
                                         onClick = { showList = true },
@@ -1076,7 +1042,8 @@ fun TagEditorStep(
                             "\n\n【STEP2の操作】\n" +
                             "・右のタグを長押しして左の本文へドラッグ、またはタグをタップして配置先の単語をタップします。\n" +
                             "・配置済みタグをタップすると、下のバーで移動・削除・選択解除ができます。\n" +
-                            "・スコープタグは開始→終了の単語をタップして範囲を指定します。範囲の境界チップは長押しドラッグで調整できます。\n" +
+                            "・範囲タグは開始→終了の単語をタップ。両端のチップは長押しで調整できます。\n" +
+                            "・単語境界: ${if (ui.tokenSource == "lucene") "辞書" else "簡易分割"}\n" +
                             "・「⋮」からタグを使わず音声設定へ進めます（配置済みタグは保持されます）。",
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1121,7 +1088,6 @@ private fun BodyToken(
             .onGloballyPositioned { coordinates ->
                 onRect(token.start, coordinates.boundsInRoot())
             }
-            .clip(RoundedCornerShape(3.dp))
             .background(bg)
             .then(
                 if (interactive) {
@@ -1175,7 +1141,7 @@ private fun BoundaryTags(
         }
         scopeStarts.forEach { placement ->
             PlacedTagChip(
-                label = "▶ ${TagCatalog.scopeDisplayName(placement.payload)}",
+                label = "「${TagCatalog.scopeDisplayName(placement.payload)}",
                 selected = selectedId == placement.id,
                 needsReview = placement.status == PlacementStatus.NEEDS_REVIEW,
                 scope = true,
@@ -1202,7 +1168,7 @@ private fun BoundaryTags(
         }
         if (draft?.end == offset) {
             DraftHandleChip(
-                label = "◀ 終了",
+                label = "」",
                 isStart = false,
                 beginDrag = { pos -> beginDrag(DragPayload.DraftScopeHandle(false), pos) },
                 moveDrag = moveDrag,
@@ -1381,6 +1347,7 @@ private fun TagPalettePanel(
     val scheme = MaterialTheme.colorScheme
     var category by rememberSaveable { mutableStateOf(PaletteCategory.BODY) }
     var categoryMenu by remember { mutableStateOf(false) }
+    var codes by rememberSaveable { mutableStateOf(false) }
     val knownGlobals = remember {
         TagCatalog.quickTags.filterNot { it.inlineOnly }
             .mapNotNull { TagParser.normalizeGlobalTag(it.snippet) }
@@ -1421,15 +1388,7 @@ private fun TagPalettePanel(
                 }
             }
         }
-        Text(
-            text = when (category) {
-                PaletteCategory.BODY -> "タップで選択\n長押しでドラッグ"
-                PaletteCategory.GLOBAL -> "タップで切替\n本文全体に適用"
-                PaletteCategory.SCOPE -> "タップで範囲選択\n長押しで開始位置へ"
-            },
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-            color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-        )
+        TextButton(onClick = { codes = !codes }) { Text(if (codes) "構文を隠す" else "構文を表示") }
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -1455,7 +1414,7 @@ private fun TagPalettePanel(
                                 val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
                                 PaletteTagChip(
                                     label = tag.displayLabel,
-                                    code = tag.snippet,
+                                    code = tag.snippet.takeIf { codes },
                                     selected = armedInline == payload,
                                     onClick = { onArmInline(payload) },
                                     dragPayload = DragPayload.NewInline(payload),
@@ -1486,7 +1445,7 @@ private fun TagPalettePanel(
                                 val payload = TagParser.normalizeGlobalTag(tag.snippet) ?: tag.label
                                 PaletteTagChip(
                                     label = tag.displayLabel,
-                                    code = tag.snippet,
+                                    code = tag.snippet.takeIf { codes },
                                     selected = payload in ui.globalTags,
                                     onClick = { onToggleGlobal(payload) },
                                     dragPayload = null,
@@ -1526,7 +1485,7 @@ private fun TagPalettePanel(
                         val name = tag.snippet.trim('<', '>').lowercase()
                         PaletteTagChip(
                             label = tag.displayLabel,
-                            code = tag.snippet,
+                            code = tag.snippet.takeIf { codes },
                             selected = scopeDraft?.tagName == name && scopeDraft?.editingId == null,
                             onClick = { onScopeSelect(name) },
                             dragPayload = DragPayload.NewScope(name),
@@ -1591,11 +1550,13 @@ private fun PaletteTagChip(
                     shape,
                 )
                 .clickable(onClick = onClick)
+                .heightIn(min = 48.dp)
                 .padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = scheme.onSurface,
                 maxLines = 1,

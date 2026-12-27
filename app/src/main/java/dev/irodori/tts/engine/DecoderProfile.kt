@@ -43,7 +43,12 @@ private class Header(val input: DataInputStream, val size: Long) {
     }
     private fun skip(n: Int) {
         advance(n.toLong())
-        require(input.skipBytes(n) == n)
+        var remaining = n
+        while (remaining > 0) {
+            val skipped = input.skipBytes(remaining)
+            require(skipped > 0)
+            remaining -= skipped
+        }
     }
     private fun skipValues(type: Int, n: Int) {
         when (type) {
@@ -68,7 +73,7 @@ private class Header(val input: DataInputStream, val size: Long) {
         repeat(keys) {
             val key = string()
             when (val type = int()) {
-                4 -> numbers[key] = int()
+                4, 5 -> numbers[key] = int()
                 8 -> when (key) {
                     "general.architecture" -> arch = string()
                     "irodori-tts.flow" -> flow = string()

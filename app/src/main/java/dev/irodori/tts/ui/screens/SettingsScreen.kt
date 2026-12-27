@@ -102,6 +102,7 @@ fun SettingsScreen(
 ) {
     val settings by vm.state.collectAsStateWithLifecycle()
     val pack by vm.packState.collectAsStateWithLifecycle()
+    val profile = decoderProfile(pack)
     val engine by vm.engineStatus.collectAsStateWithLifecycle()
     val caps by vm.speechCapabilities.collectAsStateWithLifecycle()
 
@@ -164,7 +165,11 @@ fun SettingsScreen(
                 },
                 actions = {
                     GlassPill(
-                        text = "v${BuildConfig.VERSION_NAME}",
+                        text = when (BuildConfig.FLAVOR) {
+                            "superPerformance" -> "Super Performance"
+                            "performance" -> "Performance"
+                            else -> "Standard"
+                        },
                         modifier = Modifier.padding(end = 16.dp),
                     )
                 },
@@ -186,23 +191,9 @@ fun SettingsScreen(
                 end = 16.dp,
                 bottom = 30.dp + bottomContentPadding,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item { SectionLabel("音声生成") }
-            if (SuperDecoder.supported) item {
-                val context = androidx.compose.ui.platform.LocalContext.current
-                var selected by remember { mutableStateOf(SuperDecoder.mode(context)) }
-                Column {
-                    Text("Super Performance · Irodori デコーダー")
-                    Text("次の生成から適用。w768 は内蔵モデルが必要です。Q8 は追加量子化で音質が変わる場合があります。")
-                    SuperDecoder.modes.forEach { (mode, label) ->
-                        androidx.compose.material3.TextButton(onClick = {
-                            SuperDecoder.select(context, mode)
-                            selected = mode
-                        }) { Text(if (mode == selected) "$label（選択中）" else label) }
-                    }
-                }
-            }
             item {
                 SettingsAccordionSection(
                     icon = Icons.Rounded.FolderOpen,
@@ -211,12 +202,7 @@ fun SettingsScreen(
                     expanded = expandedSection == SettingsSection.Model,
                     onToggle = { selectSection(SettingsSection.Model) },
                 ) {
-                    Text(
-                        text = "ファイルを取り込むか、モデル画面でダウンロードできます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    PackStateView(pack)
+                    if (pack !is PackState.Ready) PackStateView(pack)
 
                     val busy = pack is PackState.Importing ||
                         pack is PackState.Downloading ||
@@ -229,6 +215,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
+                        if (SuperDecoder.supported) DecoderSettings(pack as? PackState.Ready, profile, vm::installPdd)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             GlassButton(
                                 label = if (pack is PackState.Ready) "入れ替え" else "GGUFをインポート",
@@ -267,7 +254,11 @@ fun SettingsScreen(
                 SettingsAccordionSection(
                     icon = Icons.Rounded.Tune,
                     title = "生成パラメータ",
-                    summary = if (settings.steps == 0) "Steps 自動（モデル規定）" else "Steps ${settings.steps}",
+                    summary = when {
+                        profile?.fixed == true -> "PDD · ${profile.steps} ステップ固定"
+                        settings.steps == 0 -> "モデル規定 · ${profile?.steps?.takeIf { it > 0 } ?: "自動"}"
+                        else -> "${settings.steps} ステップ"
+                    },
                     expanded = expandedSection == SettingsSection.Parameters,
                     onToggle = { selectSection(SettingsSection.Parameters) },
                 ) {
@@ -279,7 +270,9 @@ fun SettingsScreen(
                     }
 
                     // Basic: Steps with synced slider + numeric input.
-                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    if (profile?.fixed == true) {
+                        Text("PDDは${profile.steps}ステップ固定です。保存した値は他のモデルで使えます。")
+                    } else Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(
                                 Modifier.weight(1f),
@@ -292,9 +285,8 @@ fun SettingsScreen(
                                 Text(
                                     text = buildString {
                                         append("自動はモデル規定のステップ数を使います")
-                                        val def = caps?.defaultSteps ?: -1
+                                        val def = profile?.steps ?: caps?.defaultSteps ?: -1
                                         if (def > 0) append("（このモデル: $def）")
-                                        append("。大きいほど生成に時間がかかります")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -371,9 +363,10 @@ fun SettingsScreen(
                             )
                         }
                         AnimatedVisibility(visible = detailsExpanded) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (profile?.cfg != false) {
                                 Text(
-                                    text = "CFGはRF系モデル専用です。MeanFlowモデル（v5）ではモデル規定が使われ、ここでの値は送信されません。",
+                                    text = "CFGはRF系モデルで使用します。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -421,8 +414,9 @@ fun SettingsScreen(
                                     onValueChange = vm::setCfgTag,
                                     enabled = caps?.takeIf { it.infoKnown }?.takesCfgTag ?: true,
                                 )
+                                }
                                 ParamSliderRow(
-                                    title = "長さ倍率（duration scale）",
+                                    title = "長さ倍率",
                                     subtitle = "1.0が標準。大きいほどゆっくり",
                                     valueText = "%.2f".format(settings.durationScale),
                                     value = settings.durationScale,
@@ -654,7 +648,7 @@ private fun SettingsAccordionSection(
     onToggle: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    GlassCard(Modifier.fillMaxWidth()) {
+    GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -662,7 +656,7 @@ private fun SettingsAccordionSection(
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "折りたたむ" else "展開する") {
                     onToggle()
                 }
-                .padding(vertical = 10.dp),
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -696,7 +690,7 @@ private fun SettingsAccordionSection(
             )
         }
         AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 content()
             }
         }

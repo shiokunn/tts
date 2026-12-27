@@ -133,6 +133,14 @@ fun GenerationSettingsStep(
     onBottomUiVisibilityChange: (Boolean) -> Unit,
 ) {
     val hardware = remember { AndroidHardware.read() }
+    val pack by vm.packState.collectAsStateWithLifecycle()
+    val profile = decoderProfile(pack)
+    val decoder = dev.irodori.tts.engine.SuperDecoder
+    val mode = decoder.mode(androidx.compose.ui.platform.LocalContext.current)
+    val usesSpeech = settings.engineMode == dev.irodori.tts.core.EngineMode.SPEECH_CPP ||
+        (settings.engineMode == dev.irodori.tts.core.EngineMode.AUTO && ui.engine.label.startsWith("speech.cpp"))
+    val incompatible = usesSpeech && (profile?.research == true ||
+        (mode and 2 != 0 && profile?.irodori != false && profile?.w768 != true))
     val listState = rememberLazyListState()
     val pagerState = rememberPagerState(pageCount = { 3 })
     val pagerScope = rememberCoroutineScope()
@@ -153,12 +161,9 @@ fun GenerationSettingsStep(
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
 
     val resultHistoryId = ui.result?.historyId
-    LaunchedEffect(resultHistoryId) {
-        if (resultHistoryId != null) {
-            val resultIndex = 3 +
-                (if (ui.error != null) 1 else 0) +
-                (if (ui.isGenerating) 1 else 0)
-            listState.animateScrollToItem(resultIndex)
+    LaunchedEffect(resultHistoryId, ui.isGenerating) {
+        if (resultHistoryId != null || ui.isGenerating) {
+            listState.animateScrollToItem(2 + if (ui.error != null) 1 else 0)
         }
     }
 
@@ -216,7 +221,7 @@ fun GenerationSettingsStep(
                     end = 16.dp,
                     bottom = actionBarBottomPadding + 20.dp + actionBarHeight,
                 ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // ---------------- 1. Voice / style / reference (always on top) ----------------
                 item {
@@ -225,8 +230,8 @@ fun GenerationSettingsStep(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ui.reference?.let { Text("参照音声: ${it.displayName}", style = MaterialTheme.typography.labelMedium) }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,7 +258,7 @@ fun GenerationSettingsStep(
                             state = pagerState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 200.dp, max = 520.dp),
+                                .heightIn(min = 160.dp, max = 480.dp),
                         ) { page ->
                             when (page) {
                                 0 -> VoiceCaptionPanel(
@@ -288,19 +293,16 @@ fun GenerationSettingsStep(
                 // the configuration sheet. This avoids listing the same values twice in STEP3.
                 // ---------------- 3. Text/tag summary ----------------
                 item {
-                    GlassCard {
-                        SectionTitle(
-                            title = "生成するテキスト",
-                            subtitle = "STEP2のタグを適用した内容で音声生成します",
-                        )
-                        Spacer(Modifier.height(8.dp))
+                    Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            GlassPill(text = "本文 ${ui.text.text.length} 文字")
-                            GlassPill(text = "本文内タグ ${ui.placements.size}")
-                            GlassPill(text = "グローバル ${ui.globalTags.size}")
+                            val tags = if (ui.tagsSkipped) 0 else ui.globalTags.size + ui.placements.count {
+                                it.status == dev.irodori.tts.core.PlacementStatus.ACTIVE
+                            }
+                            Text("生成内容 · ${ui.text.text.length}文字 · タグ $tags", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = onOpenPreview) { Text("確認") }
                         }
                         if (ui.tagsSkipped) {
                             Text(
@@ -376,14 +378,20 @@ fun GenerationSettingsStep(
                     item {
                         GlassCard {
                             ProgressStepper(progress = ui.progress, stage = ui.stage)
+                            val elapsed by androidx.compose.runtime.produceState(0L, ui.startedAt) {
+                                while (true) {
+                                    value = (android.os.SystemClock.elapsedRealtime() - ui.startedAt).coerceAtLeast(0L)
+                                    kotlinx.coroutines.delay(1000)
+                                }
+                            }
+                            Text("経過 ${formatClock(elapsed)} · 設定変更は次の生成から", style = MaterialTheme.typography.labelMedium)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "アプリを離れても生成を継続します（通知からキャンセルできます）",
+                                    text = "バックグラウンドでも継続します。通知からも停止できます。",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = vm::cancelGeneration) { Text("キャンセル") }
                             }
                         }
                     }
@@ -405,27 +413,16 @@ fun GenerationSettingsStep(
                         GlassCard {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 SectionTitle(
-                                    title = "生成結果",
-                                    subtitle = result.file.name,
+                                    title = "生成完了",
+                                    subtitle = "実行モデル: ${result.executedModel}",
                                     modifier = Modifier.weight(1f),
-                                )
-                                GlassPill(
-                                    text = if (result.isStub) "端末TTS" else "完了",
-                                    accent = !result.isStub,
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "選択: ${result.selectedEngineLabel.ifBlank { "Default Irodori" }}  /  実行: ${result.engineLabel}",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "${result.codecLabel} · 音声 ${formatClock(result.durationMs)} · 生成 ${formatClock(result.elapsedMs)}",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "Codec: ${result.codecLabel} ・ ${formatClock(result.durationMs)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(8.dp))
                             WaveBars(
@@ -455,13 +452,24 @@ fun GenerationSettingsStep(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            result.notes.forEach { note ->
-                                Text(
-                                    text = "・$note",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
+                            var logs by rememberSaveable(result.historyId) { mutableStateOf(false) }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { logs = !logs }, modifier = Modifier.weight(1f)) {
+                                    Text(if (logs) "詳細を閉じる" else "実行情報・診断ログ")
+                                }
+                                TextButton(onClick = onOpenSettings) { Text("設定を変更") }
+                            }
+                            if (logs) {
+                                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                                val detail = buildString {
+                                    appendLine("エンジン: ${result.engineLabel}")
+                                    appendLine("ファイル: ${result.file.name}")
+                                    appendLine("生成時間: ${result.elapsedMs} ms / 音声: ${result.durationMs} ms")
+                                    appendLine("合成RTF: ${dev.irodori.tts.core.DiagnosticsFormatter.extractRtf(result.notes).takeUnless { it == "?" } ?: "未計測"}")
+                                    append(result.notes.joinToString("\n"))
+                                }
+                                Text(detail, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(detail)) }) { Text("ログをコピー") }
                             }
                         }
                     }
@@ -540,42 +548,29 @@ fun GenerationSettingsStep(
                     padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     if (ui.isGenerating) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = ui.stage.ifBlank { "準備中…" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${(ui.progress * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                        GlassButton("生成をキャンセル", vm::cancelGeneration, Modifier.fillMaxWidth())
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "${settings.engineVariant.label} ・ ${settings.codecVariant.label}",
+                                text = if (incompatible) "対応モデルを設定してください" else if (usesSpeech && profile?.irodori == true) {
+                                    val steps = if (profile.fixed || settings.steps == 0) profile.steps else settings.steps
+                                    "選択: ${if (profile.fixed) "PDD" else "Irodori"} · ${steps.takeIf { it > 0 } ?: "自動"} ステップ · ${decoder.modes[mode] ?: "標準"}"
+                                } else "選択: ${ui.engine.label}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { showConfigSheet = true }) { Text("変更") }
+                            TextButton(onClick = { if (incompatible) onOpenSettings() else showConfigSheet = true }) { Text("変更") }
                         }
                     }
-                    LiquidGenerateButton(
-                        state = when {
-                            ui.isGenerating -> LiquidButtonState.Generating
-                            ui.result != null -> LiquidButtonState.Done
-                            else -> LiquidButtonState.Idle
-                        },
+                    if (incompatible && !ui.isGenerating) {
+                        GlassButton("対応モデル・デコーダー設定へ", onOpenSettings, Modifier.fillMaxWidth(), accent = true)
+                    } else if (!ui.isGenerating) LiquidGenerateButton(
+                        state = if (ui.result != null) LiquidButtonState.Done else LiquidButtonState.Idle,
                         progress = ui.progress,
-                        enabled = ui.text.text.isNotBlank(),
+                        enabled = ui.text.text.isNotBlank() && !incompatible,
                         onClick = onGenerate,
                     )
                 }
@@ -589,6 +584,7 @@ fun GenerationSettingsStep(
             settings = settings,
             hardware = hardware,
             vm = vm,
+            onSettings = { showConfigSheet = false; onOpenSettings() },
             onDismiss = { showConfigSheet = false },
         )
     }
@@ -600,6 +596,8 @@ private fun DetailedSettingsContent(
     vm: GenerationViewModel,
     onOpenSettings: () -> Unit,
 ) {
+    val pack by vm.packState.collectAsStateWithLifecycle()
+    val profile = decoderProfile(pack)
     Column(
         modifier = Modifier.padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -610,6 +608,9 @@ private fun DetailedSettingsContent(
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
         )
+        if (profile?.fixed == true) {
+            Text("PDD · ${profile.steps}ステップ固定")
+        } else {
         Text(
             text = "拡散ステップ数（0 = モデル既定）",
             style = MaterialTheme.typography.labelMedium,
@@ -624,10 +625,13 @@ private fun DetailedSettingsContent(
         if (settings.steps != 0) {
             TextButton(onClick = { vm.setSteps(0) }) { Text("モデル既定に戻す") }
         }
+        }
+        if (profile?.cfg != false) {
         ParamSlider("CFG Text", settings.cfgText, 0f, 8f, 15) { vm.setCfgText(it) }
         ParamSlider("CFG Voice", settings.cfgVoice, 0f, 8f, 15) { vm.setCfgVoice(it) }
         ParamSlider("CFG Style", settings.cfgStyle, 0f, 8f, 15) { vm.setCfgStyle(it) }
         ParamSlider("CFG Tag", settings.cfgTag, 0f, 8f, 15) { vm.setCfgTag(it) }
+        }
         ParamSlider("長さスケール", settings.durationScale, 0.5f, 2f, 14) { vm.setDurationScale(it) }
 
         Row(
@@ -791,6 +795,7 @@ private fun GenerationConfigSheet(
     settings: AppSettings,
     hardware: HardwareInfo,
     vm: GenerationViewModel,
+    onSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -809,8 +814,20 @@ private fun GenerationConfigSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SectionLabel("生成構成")
+            val superEdition = dev.irodori.tts.engine.SuperDecoder.supported
+            var technical by rememberSaveable { mutableStateOf(false) }
+            if (superEdition) {
+                val pack by vm.packState.collectAsStateWithLifecycle()
+                val ready = pack as? dev.irodori.tts.core.PackState.Ready
+                val mode = dev.irodori.tts.engine.SuperDecoder.mode(androidx.compose.ui.platform.LocalContext.current)
+                Text(ready?.displayName ?: "モデル未選択")
+                Text("Irodori の設定: ${dev.irodori.tts.engine.SuperDecoder.modes[mode]}")
+                GlassButton("モデル・デコーダー設定", onSettings, Modifier.fillMaxWidth(), accent = true)
+                TextButton(onClick = { technical = !technical }) { Text(if (technical) "詳細を閉じる" else "従来のエンジン設定・端末情報") }
+            }
+            if (!superEdition || technical) {
             Text(
-                text = "推論エンジンと Codec / Decoder は独立して選択できます。利用できない構成は理由付きで無効表示されます。",
+                text = if (superEdition) "以下は従来の設定です。Superのデコーダーはモデル設定が優先されます。" else "使用できない構成には理由が表示されます。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -889,7 +906,7 @@ private fun GenerationConfigSheet(
             }
 
             GlassButton(
-                label = "標準構成に戻す",
+                label = if (superEdition) "従来の設定のみリセット" else "標準構成に戻す",
                 onClick = {
                     vm.setEngineVariant(IrodoriEngineVariant.DEFAULT)
                     vm.setCodecVariant(CodecVariant.ORIGINAL)
@@ -897,6 +914,7 @@ private fun GenerationConfigSheet(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            }
             GlassButton(
                 label = "閉じる",
                 onClick = onDismiss,
