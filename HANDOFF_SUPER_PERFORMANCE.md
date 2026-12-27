@@ -21,6 +21,14 @@
 
 ## 検証
 
+修正版 d56db2e [Actions 52040382784](https://github.com/shiokunn/tts/actions/runs/52040382784) 成功。3版の単体テスト・Release、native検査通過。`~/irodori-apks/d56db2e/` に保存。apksigner verify成功、全版が更新前と同一証明書。APK SHA-256:
+
+- Standard `f0a391aecb31a139497228cef803ef5df62bdc1ac3b4138cf0d3adc87d6cfdc0`
+- Performance `f032dfbff8f2f38768398317af06a75562f9dcbc54b2afef2443c9086116b8b1`
+- Super Performance `14be4c4b499e927f274eb149602525ca7bd2f14d52be86c825f02ef701a47c59`
+
+M08へSuperをadb install -r、端末base.apkも同一SHA。1.2.0 (35)、firstInstallTimeは更新前後とも2026-12-25 21:50:02。MainActivity cold 431ms、プロセス生存確認。モデルと履歴の個別照合・実音評価は未実施。
+
 3版Debug Kotlin成功。実機でoverlap単体のstride 2/8/10/12、6チャネル幅、3フレーム長、1/4/8分割の216件を直接加算参照と比較して全件bit一致。初回CIは単体テスト通過後、SuperのCMakeでmeasure欠落。参照ディレクトリを追加。
 
 変更C++のclang++ -fsyntax-only、patch --dry-run --fuzz=0 成功。patch本体以外のgit diff --check成功（統一diffの空行に文脈スペースあり）。[Actions 52038421320](https://github.com/shiokunn/tts/actions/runs/52038421320)。
