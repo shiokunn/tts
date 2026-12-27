@@ -50,7 +50,7 @@
  #include <chrono>
  #include <cmath>
  #include <stdexcept>
-@@ -8,7 +9,36 @@
+@@ -8,7 +9,38 @@
  
  #include "error.h"
  
@@ -62,7 +62,9 @@
  namespace irodori {
 +// Snapshot only during synchronous speech_model_load. No process-wide environment flags.
 +thread_local int load_mode = 0;
-+extern "C" void irodori_load_mode(int mode) { load_mode = mode; }
++thread_local int applied_mode = 0;
++extern "C" void irodori_load_mode(int mode) { load_mode = mode; applied_mode = 0; }
++extern "C" int irodori_applied_mode() { return applied_mode; }
 +
 +// codec28 overlap: fuse the two tap gathers, zero edges and bias, retaining the F32 GEMM.
 +static void overlap(ggml_tensor *dst, int ith, int nth, void *) {
@@ -173,7 +175,7 @@
  Codec::Codec(const ModelFile & m, ggml_backend_t backend) : backend_(backend), m_(m) {
      sample_rate_ = (int) m.u32("speech.sample_rate");
      hop_ = (int) m.u32("irodori-tts.codec.hop_length");
-@@ -156,7 +212,57 @@
+@@ -156,7 +214,58 @@
      encoder_rates_ = m.i32_array("irodori-tts.codec.encoder_rates");
      decoder_rates_ = m.i32_array("irodori-tts.codec.decoder_rates");
      sha256_ = m.str("irodori-tts.codec.sha256");
@@ -229,6 +231,7 @@
 +            }
 +        }
 +    }
++    applied_mode = (fast_ ? 1 : 0) | (selected_ != 0 ? 2 : 0) | (!q8_weights_.empty() ? 4 : 0);
      allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
  }
  

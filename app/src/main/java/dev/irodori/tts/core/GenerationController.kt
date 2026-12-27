@@ -34,6 +34,8 @@ data class GenerationRequestMeta(
 
 /** Terminal success payload shared by the screen and the completion notification. */
 data class GenerationOutcome(
+    val elapsedMs: Long = 0,
+    val executedModel: String = "未計測",
     val file: File,
     val historyId: String,
     val text: String,
@@ -46,6 +48,7 @@ data class GenerationOutcome(
 )
 
 data class GenerationJobState(
+    val startedAt: Long = 0,
     val jobId: Long = 0,
     val isRunning: Boolean = false,
     val progress: Float = 0f,
@@ -90,6 +93,7 @@ class GenerationController(
         job?.cancel()
         engines.cancelActive()
         _state.value = GenerationJobState(
+            startedAt = android.os.SystemClock.elapsedRealtime(),
             jobId = jobId,
             isRunning = true,
             progress = 0f,
@@ -98,18 +102,28 @@ class GenerationController(
         val observationId = observation.beginGeneration(ObservationParams.from(request.params))
         val observationStartNanos = System.nanoTime()
         startForegroundServiceSafely()
+        val engine = engines.resolveNow()
         val generation = scope.launch {
             var actualEngineId: String? = null
             try {
-                val engine = engines.resolve()
                 actualEngineId = engine.id
                 val result = engine.synthesize(request) { progress, stage ->
                     updateIfCurrent(jobId) {
-                        it.copy(progress = progress.coerceIn(0f, 1f), stage = stage)
+                        it.copy(progress = progress.coerceIn(it.progress, 1f), stage = stage)
                     }
                 }
                 val elapsedMs = ((System.nanoTime() - observationStartNanos) / 1_000_000L)
                     .coerceAtLeast(0L)
+                val notes = buildList {
+                    add("選択: ${meta.modelInfo} / ${meta.selectedCodecLabel}")
+                    add("実行: ${result.executedModel} / ${result.codec}")
+                    add("フォールバック: ${if (meta.isFallback) meta.fallbackReason else "なし"}")
+                    addAll(result.notes)
+                    val rss = runCatching { File("/proc/self/status").useLines { lines ->
+                        lines.firstOrNull { it.startsWith("VmHWM:") }?.substringAfter(':')?.trim()
+                    } }.getOrNull()
+                    add("プロセス最大RSS: ${rss ?: "未計測"}")
+                }
                 val entry = HistoryEntry(
                     id = history.newId(),
                     createdAt = System.currentTimeMillis(),
@@ -125,7 +139,7 @@ class GenerationController(
                     generationParams = request.params,
                     bodyPrompt = meta.bodyPrompt,
                     selectedEngineLabel = meta.selectedEngineLabel,
-                    codecLabel = meta.selectedCodecLabel,
+                    codecLabel = result.codec,
                 )
                 history.add(entry)
                 diagnostics.append(
@@ -133,10 +147,10 @@ class GenerationController(
                         kind = "generation.success",
                         selectedEngine = meta.selectedEngineLabel,
                         actualEngine = result.engineLabel,
-                        codec = meta.selectedCodecLabel,
-                        modelInfo = meta.modelInfo,
+                        codec = result.codec,
+                        modelInfo = result.executedModel,
                         params = request.params,
-                        timings = result.notes,
+                        timings = notes,
                         rtf = DiagnosticsFormatter.extractRtf(result.notes),
                         memory = ProcessMemory.summary(),
                         fallbackReason = meta.fallbackReason,
@@ -164,9 +178,11 @@ class GenerationController(
                             engineLabel = result.engineLabel,
                             isStub = result.isStub,
                             durationMs = result.durationMs,
-                            notes = result.notes,
+                            notes = notes,
+                            elapsedMs = elapsedMs,
+                            executedModel = result.executedModel,
                             selectedEngineLabel = meta.selectedEngineLabel,
-                            codecLabel = meta.selectedCodecLabel,
+                            codecLabel = result.codec,
                         ),
                     )
                 }

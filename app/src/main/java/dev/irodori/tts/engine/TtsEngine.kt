@@ -36,6 +36,8 @@ data class SynthesisRequest(
     val styleCaption: String,
     val referenceAudio: File?,
     val params: GenerationParams,
+    val decoderMode: Int? = null,
+    val selectedFile: File? = null,
 )
 
 data class SynthesisResult(
@@ -45,6 +47,8 @@ data class SynthesisResult(
     val engineLabel: String,
     val isStub: Boolean,
     val notes: List<String> = emptyList(),
+    val codec: String = "対象外",
+    val executedModel: String = engineLabel,
 )
 
 /**

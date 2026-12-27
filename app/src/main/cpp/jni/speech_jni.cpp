@@ -1,6 +1,7 @@
 #include <jni.h>
 #ifdef IRODORI_SUPER
 extern "C" void irodori_load_mode(int mode);
+extern "C" int irodori_applied_mode();
 #endif
 #include <android/log.h>
 
@@ -52,6 +53,7 @@ struct ModelHandle {
     bool info_known = false;
     std::string architecture;
     int64_t default_steps = -1;
+    int applied_mode = 0;
     bool takes_steps = false;
     bool takes_cfg_text = false;
     bool takes_cfg_instructions = false;
@@ -323,6 +325,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
 #endif
     status = speech_model_load(model_path.c_str(), params, &model);
 #ifdef IRODORI_SUPER
+    const int applied_mode = irodori_applied_mode();
     irodori_load_mode(0);
 #endif
     std::unique_ptr<speech_model, decltype(&speech_model_free)> pending(model, speech_model_free);
@@ -391,6 +394,9 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     handle->info_known = info_known;
     handle->architecture = std::move(architecture);
     handle->default_steps = default_steps;
+#ifdef IRODORI_SUPER
+    handle->applied_mode = applied_mode;
+#endif
     handle->takes_steps = takes_steps;
     handle->takes_cfg_text = takes_cfg_text;
     handle->takes_cfg_instructions = takes_cfg_instructions;
@@ -714,6 +720,7 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeModelInfo(JNIEnv * env, jobjec
         if (!handle_retain(model)) return env->NewStringUTF("");
         const RetainedHandle retained(model, handle_release);
         std::string text = "arch=" + model->architecture;
+        text += " decoderMode=" + std::to_string(model->applied_mode);
         text += " stepsDefault=" + std::to_string(model->default_steps);
         text += " takesSteps=" + std::string(model->takes_steps ? "1" : "0");
         text += " takesCfgText=" + std::string(model->takes_cfg_text ? "1" : "0");

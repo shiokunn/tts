@@ -28,8 +28,8 @@ import dev.irodori.tts.core.TagEditState
 import dev.irodori.tts.core.TagImport
 import dev.irodori.tts.core.TagParser
 import dev.irodori.tts.core.TagPlacement
-import dev.irodori.tts.core.TagRebase
 import dev.irodori.tts.engine.TextSegmenter
+import dev.irodori.tts.engine.SuperDecoder
 import dev.irodori.tts.core.TokenBoundaryHeuristic
 import dev.irodori.tts.core.TokenSpan
 import dev.irodori.tts.core.toPlaybackQueue
@@ -58,6 +58,8 @@ data class ReferenceAudio(
 )
 
 data class GenerationResultUi(
+    val elapsedMs: Long,
+    val executedModel: String,
     val file: File,
     val historyId: String,
     val text: String,
@@ -70,6 +72,7 @@ data class GenerationResultUi(
 )
 
 data class GenerationUiState(
+    val startedAt: Long = 0L,
     /** STEP1 prose; in STEP2/3 this is the immutable base body without editor tag markers. */
     val text: TextFieldValue = TextFieldValue(),
     val globalTags: List<String> = emptyList(),
@@ -168,6 +171,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { current ->
                     current.copy(
                         isGenerating = state.isRunning,
+                        startedAt = state.startedAt,
                         progress = when {
                             state.isRunning -> state.progress.coerceIn(0f, 1f)
                             state.result != null -> 1f
@@ -223,19 +227,16 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ STEP1 prose input
 
-    fun onTextChange(value: TextFieldValue) {
+    fun onTextChange(value: TextFieldValue) = editBody(value, false)
+
+    fun replaceBody(text: String) = editBody(TextFieldValue(text, TextRange(text.length)), true)
+
+    private fun editBody(value: TextFieldValue, replace: Boolean) {
         val oldBody = tagState.body
         val newBody = value.text
-        if (newBody != oldBody) {
-            val rebased = TagRebase.rebase(oldBody, newBody, tagState.placements)
-            // Prose editing is not part of the tag undo stack; keep tags (possibly flagged
-            // NEEDS_REVIEW) instead of restoring an old body on undo.
-            tagState = tagState.copy(
-                body = newBody,
-                placements = rebased,
-                undoStack = emptyList(),
-                redoStack = emptyList(),
-            )
+        val selection = _ui.value.text.selection
+        if (replace || newBody != oldBody) {
+            tagState = tagState.editBody(newBody, replace || (selection.min == 0 && selection.max == oldBody.length))
         }
         _ui.update {
             it.copy(
@@ -273,17 +274,15 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         if (tagState.placements.isEmpty() && tagState.body.any { it == '[' || it == '<' }) {
             val result = TagImport.extract(tagState.body)
             if (result.placements.isNotEmpty() || result.body != tagState.body) {
-                tagState = TagEditState.fromDocument(
-                    TagDocument(result.body, tagState.globalTags, result.placements),
-                )
+                tagState = tagState.importBody(result)
                 _ui.update { current ->
                     current.copy(
                         text = TextFieldValue(result.body, TextRange(result.body.length)),
                         globalTags = tagState.globalTags,
                         placements = tagState.placements,
                         legacyUnsupportedTags = result.hasLegacyUnsupportedTags,
-                        canUndo = false,
-                        canRedo = false,
+                        canUndo = tagState.canUndo,
+                        canRedo = tagState.canRedo,
                         tagsSkipped = false,
                     )
                 }
@@ -363,9 +362,12 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun applyTagState(next: TagEditState) {
         if (next === tagState) return
+        val changed = next.body != tagState.body
         tagState = next
         _ui.update {
             it.copy(
+                text = if (changed) TextFieldValue(next.body, TextRange(next.body.length)) else it.text,
+                tokens = if (changed) emptyList() else it.tokens,
                 globalTags = tagState.globalTags,
                 placements = tagState.placements,
                 canUndo = tagState.canUndo,
@@ -373,6 +375,7 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 tagsSkipped = false,
             )
         }
+        if (changed && _ui.value.step == 2) startTokenization(next.body)
         persistDraft()
     }
 
@@ -457,7 +460,11 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         tagState.document.composeBody()
     }
 
-    fun previewSegments(prompt: String): List<String> = TextSegmenter.split(prompt)
+    fun previewSegments(prompt: String): List<String> = when (engines.resolveNow()) {
+        is dev.irodori.tts.engine.SpeechCppIrodoriEngine -> TextSegmenter.split(prompt)
+        is dev.irodori.tts.engine.ZonosEngine -> listOf(prompt)
+        else -> listOf(dev.irodori.tts.engine.TagText.stripForReading(prompt).ifBlank { prompt.trim() })
+    }
 
     fun previewTaggedPosition(placement: TagPlacement): String {
         val body = tagState.body
@@ -684,7 +691,11 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
         val params = snapshot.toGenerationParams().copy(
             seed = if (snapshot.randomSeed) Random.nextInt(0, Int.MAX_VALUE) else snapshot.seed,
         )
+        val ready = packs.state.value as? PackState.Ready
+        val mode = SuperDecoder.mode(getApplication<Application>())
         val request = SynthesisRequest(
+            decoderMode = mode,
+            selectedFile = ready?.modelFile,
             text = promptText,
             voiceCaption = state.voiceCaption.trim(),
             styleCaption = state.styleCaption.trim(),
@@ -718,8 +729,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 globalTags = if (state.tagsSkipped) emptyList() else tagState.globalTags,
                 bodyPrompt = bodyPrompt,
                 selectedEngineLabel = snapshot.engineVariant.label,
-                selectedCodecLabel = snapshot.codecVariant.label,
-                modelInfo = state.engine.label,
+                selectedCodecLabel = SuperDecoder.modes[mode] ?: snapshot.codecVariant.label,
+                modelInfo = ready?.displayName ?: state.engine.label,
                 fallbackReason = fallbackReason,
                 isFallback = isFallback,
             ),
@@ -773,6 +784,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
     fun setNotificationsAsked() = settings.update { it.copy(notificationsAsked = true) }
 
     private fun GenerationOutcome.toGenerationResultUi(): GenerationResultUi = GenerationResultUi(
+        elapsedMs = elapsedMs,
+        executedModel = executedModel,
         file = file,
         historyId = historyId,
         text = text,

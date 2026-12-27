@@ -63,6 +63,14 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadPack() = packs.download()
 
+    fun installPdd() {
+        val defaults = dev.irodori.tts.core.ModelPackDefaults
+        val model = defaults.DOWNLOADABLE_MODELS.firstOrNull { it.fileName == defaults.PDD_FILE } ?: return
+        val ready = packState.value as? PackState.Ready
+        if (ready != null && java.io.File(ready.root, model.fileName).isFile) packs.activateDownloadable(model)
+        else packs.downloadModel(model)
+    }
+
     fun importModel(uri: Uri) = packs.importGguf(uri)
 
     fun cancelPack() = packs.cancel()

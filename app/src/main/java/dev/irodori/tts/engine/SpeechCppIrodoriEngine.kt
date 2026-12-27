@@ -184,6 +184,7 @@ private class StageCollector(private val totalStartNanos: Long) {
  */
 data class ModelCapabilities(
     val architecture: String = "",
+    val decoderMode: Int? = null,
     /** The model file's own steps default; -1 when the file declares none. */
     val defaultSteps: Int = -1,
     val takesSteps: Boolean = false,
@@ -203,6 +204,7 @@ internal fun parseModelCapabilities(raw: String): ModelCapabilities? {
     }.toMap()
     return ModelCapabilities(
         architecture = kv["arch"].orEmpty(),
+        decoderMode = kv["decoderMode"]?.toIntOrNull(),
         defaultSteps = kv["stepsDefault"]?.toIntOrNull() ?: -1,
         takesSteps = kv["takesSteps"] == "1",
         takesCfgText = kv["takesCfgText"] == "1",
@@ -302,6 +304,8 @@ class SpeechCppIrodoriEngine(
     @Volatile
     private var handle: Long = 0L
     private var loadedMode = 0
+    private var loadedFile: File? = null
+    private var loadThreads = 0
 
     /** Breakdown of the most recent synthesis; read by BenchmarkRunner and the result notes. */
     @Volatile
@@ -372,16 +376,28 @@ class SpeechCppIrodoriEngine(
         }
         require(request.text.isNotBlank()) { "テキストを入力してください" }
         val totalStart = System.nanoTime()
-        val wasLoaded = handle != 0L && loadedMode == SuperDecoder.mode(context)
+        val mode = request.decoderMode ?: SuperDecoder.mode(context)
+        val file = request.selectedFile ?: modelFile() ?: error("モデルを選択してください。")
+        val wasLoaded = synchronized(this@SpeechCppIrodoriEngine) {
+            handle != 0L && loadedMode == mode && loadedFile == file
+        }
         val loadStart = System.nanoTime()
         // ensureLoaded returns with a caller reference held (nativeAcquire);
         // released in the finally below.
-        val modelHandle = ensureLoaded(onProgress)
+        val modelHandle = ensureLoaded(mode, file, onProgress)
         try {
         val loadMs = if (wasLoaded) 0 else (System.nanoTime() - loadStart) / 1_000_000
-        val sampleRate = synchronized(this@SpeechCppIrodoriEngine) {
+        val (sampleRate, facts, threads) = synchronized(this@SpeechCppIrodoriEngine) {
             checkCurrent(modelHandle)
-            sampleRateCache.takeIf { it > 0 } ?: 48_000
+            Triple(sampleRateCache.takeIf { it > 0 } ?: 48_000, modelInfo, loadThreads)
+        }
+        val actual = parseModelCapabilities(facts)
+        val isIrodori = actual?.architecture == "irodori-tts"
+        val codec = when {
+            actual?.infoKnown != true -> "未計測"
+            !isIrodori -> "対象外"
+            actual.decoderMode == 0 -> "標準 F32"
+            else -> SuperDecoder.modes[actual.decoderMode] ?: "未計測"
         }
 
         onProgress(0.08f, "参照音声を準備しています")
@@ -428,6 +444,7 @@ class SpeechCppIrodoriEngine(
             }
             currentCoroutineContext().ensureActive()
             checkCurrent(modelHandle)
+            onProgress(0.96f, "WAVを出力中")
             val frames = writer.finish()
             check(frames > 0) { "speech.cpp が音声を返しませんでした" }
             val durationMs = frames * 1000L / sampleRate
@@ -459,10 +476,17 @@ class SpeechCppIrodoriEngine(
                 durationMs = durationMs,
                 engineLabel = label,
                 isStub = false,
+                codec = codec,
+                executedModel = file.name,
                 notes = buildList {
                     add("speech.cpp / CPU (${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"})")
                     add(timings.summary(durationMs))
-                    if (modelInfo.isNotBlank()) add("model: $modelInfo")
+                    add("実行モデル: ${file.name} / $codec")
+                    val observed = timings.stepMsFirstSeg.size.takeIf { it > 0 && isIrodori }
+                    add("実行ステップ（先頭区間）: ${observed ?: "未計測"} / 要求: ${request.params.steps.takeIf { it > 0 } ?: "モデル規定"}")
+                    add("CPU: 設定 ${threads.takeIf { it > 0 } ?: "自動"} / 配置はOS管理（実配置未計測）")
+                    add("自動最適化: 探索なし / Decoder要求: ${SuperDecoder.modes[mode] ?: "標準"} / 実行: $codec")
+                    if (facts.isNotBlank()) add("model: $facts")
                     if (segments.size > 1) add("長い文章のため${segments.size}つに分割して生成")
                     runCatching { SpeechCppNative.nativeVersion() }.getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -578,7 +602,8 @@ class SpeechCppIrodoriEngine(
                 val fraction = (baseIndex + done.coerceIn(0.0, 1.0).toFloat() * span) /
                     totalSegments.coerceAtLeast(1)
                 val value = (0.12f + fraction * 0.82f).coerceIn(0f, 0.99f)
-                onProgress(value, "音声を生成しています")
+                val stage = if (done >= 1.0) "音声を復号中" else "音声を生成中"
+                onProgress(value, "$stage ・ ${baseIndex.toInt() + 1}/$totalSegments")
             }
         }
         checkCurrent(modelHandle)
@@ -668,15 +693,16 @@ class SpeechCppIrodoriEngine(
      * internally when a concurrent close() wins the race between install
      * and acquire.
      */
-    private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
+    private suspend fun ensureLoaded(
+        mode: Int = SuperDecoder.mode(context),
+        expected: File? = modelFile(),
+        onProgress: (Float, String) -> Unit,
+    ): Long {
         currentCoroutineContext().ensureActive()
-        val mode = SuperDecoder.mode(context)
-        if (synchronized(this) { handle != 0L && loadedMode != mode }) close()
-        synchronized(this) {
-            handle.takeIf { it != 0L && SpeechCppNative.nativeAcquire(it) }
-        }?.let { return it }
         return loadMutex.withLock {
             while (true) {
+                check(expected == modelFile()) { "モデルが変更されました。選び直して再生成してください。" }
+                if (synchronized(this) { handle != 0L && (loadedMode != mode || loadedFile != expected) }) close()
                 // Read + acquire + (clear-on-failure) atomically under the
                 // monitor: close() snapshots under the same monitor, so the
                 // handle cannot transition installed->closing mid-acquire.
@@ -691,8 +717,14 @@ class SpeechCppIrodoriEngine(
                 }
                 if (acquired != 0L) return@withLock acquired
                 val epochAtLoadStart = loadEpoch
-                val model = modelFile()
+                val model = expected
                     ?: error("GGUFモデルがありません。設定 › モデル（GGUF）からインポートしてください。")
+                val profile = DecoderProfile.inspect(model)
+                require(profile?.research != true) { "研究用PDD4（layout 5）は非対応です。設定から公式PDD 4stepを導入してください。" }
+                val target = if (profile != null && !profile.irodori) 0 else mode
+                require(target and 2 == 0 || profile?.w768 == true) {
+                    "このモデルではw768を使用できません。設定で標準に戻すか、w768対応のPDD 4stepを導入してください。"
+                }
                 // Join a pending async unload of the previous model first so
                 // two 1.7 GB weight sets do not coexist longer than necessary.
                 pendingUnload?.join()
@@ -700,8 +732,10 @@ class SpeechCppIrodoriEngine(
                 onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
                 // Both callers already run on IO. A withContext return here could
                 // discard the newly allocated handle on prompt cancellation.
-                val loaded = SpeechCppNative.nativeLoadModel(model.absolutePath, engineLoadThreads(benchLoadThreads), mode)
+                val threads = engineLoadThreads(benchLoadThreads)
+                val loaded = SpeechCppNative.nativeLoadModel(model.absolutePath, threads, target)
                 if (loaded == 0L) {
+                    if (target and 2 != 0) error("w768の読み込みに失敗しました。公式PDD 4stepを確認するか、標準に戻してください。")
                     error(SpeechCppNative.errorMessage(
                         "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
                     ))
@@ -711,13 +745,18 @@ class SpeechCppIrodoriEngine(
                     currentCoroutineContext().ensureActive()
                     val infoText = SpeechCppNative.nativeModelInfo(loaded)
                     val caps = parseModelCapabilities(infoText)
+                    if (target and 6 != 0) check(caps?.decoderMode == target) {
+                        "選択したデコーダーと量子化を適用できません。設定でモデルを確認してください。"
+                    }
                     val rate = SpeechCppNative.nativeSampleRate(loaded)
                     synchronized(this) {
                         if (loadEpoch == epochAtLoadStart && handle == 0L) {
                             check(SpeechCppNative.nativeAcquire(loaded)) { "モデルの参照を取得できませんでした" }
                             handle = loaded
                             loadedMode = mode
-                            modelInfo = infoText + (SuperDecoder.modes[mode]?.let { " IrodoriDecoder=$it" } ?: "")
+                            loadedFile = model
+                            loadThreads = threads
+                            modelInfo = infoText
                             capabilities = caps
                             sampleRateCache = rate
                             installed = true

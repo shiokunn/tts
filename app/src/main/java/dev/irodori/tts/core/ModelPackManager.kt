@@ -673,7 +673,7 @@ object ModelPackDefaults {
      * (no user selection): sizes/SHA-256 are the published file metadata and
      * downloads are verified against them before install.
      */
-    private const val PDD_FILE = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
+    const val PDD_FILE = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
     private const val PDD_HASH = "33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d"
 
     val DOWNLOADABLE_MODELS: List<DownloadableModel> = listOf(

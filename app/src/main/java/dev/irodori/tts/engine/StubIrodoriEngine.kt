@@ -1,7 +1,6 @@
 package dev.irodori.tts.engine
 
 import android.content.Context
-import kotlinx.coroutines.delay
 
 /**
  * Placeholder used when no speech.cpp GGUF is ready.
@@ -28,29 +27,9 @@ class StubIrodoriEngine(
     ): SynthesisResult {
         require(request.text.isNotBlank()) { "テキストを入力してください" }
 
-        val stages = listOf(
-            0.01f to "テキストを正規化しています",
-            0.06f to "Unigramトークナイザで分割しています",
-            0.14f to "Voice / Style キャプションをエンコードしています",
-            0.22f to "参照音声の条件を準備しています",
-            0.30f to "拡散サンプリングを実行しています",
-            0.72f to "DACVAEで音声にデコードしています",
-            0.86f to "WAVを書き出しています",
-        )
-        val totalTicks = 30
-        for (tick in 0..totalTicks) {
-            val progress = 0.88f * tick / totalTicks
-            val stage = stages.lastOrNull { it.first <= progress }?.second ?: stages.first().second
-            onProgress(progress, stage)
-            delay(55)
-        }
-
         val spoken = TagText.stripForReading(request.text)
         val readable = if (spoken.isBlank()) request.text.trim() else spoken
-        onProgress(0.9f, "端末TTSで音声を生成しています")
-        val result = fallback.synthesize(request.copy(text = readable)) { progress, stage ->
-            onProgress(0.9f + progress * 0.09f, stage)
-        }
+        val result = fallback.synthesize(request.copy(text = readable), onProgress)
         onProgress(1f, "完了")
         return result.copy(
             engineLabel = label,
