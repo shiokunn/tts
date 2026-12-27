@@ -141,6 +141,21 @@ class TagEditorTest {
     }
 
     @Test
+    fun bodyEditsRestoreAWholeDocument() {
+        val old = TagEditState(body = "前あいう後", globalTags = listOf("笑顔"))
+            .addScope("soft", 1, 4)!!.addInline("pause", 2)
+        val cleared = old.editBody("")
+        assertTrue(cleared.placements.isEmpty())
+        assertEquals(old.globalTags, cleared.globalTags)
+        assertEquals(old.document, cleared.undo().document)
+        assertEquals(cleared.document, cleared.undo().redo().document)
+        assertTrue(old.editBody("前後").placements.isEmpty())
+        assertTrue(old.editBody("前あいう後", replace = true).placements.isEmpty())
+        assertEquals("追加前<soft>あ[pause]いう</soft>後", old.editBody("追加前あいう後").document.composeBody())
+        assertEquals("前な後", old.editBody("前な後").document.composeBody())
+    }
+
+    @Test
     fun normalizeInlinePayloadRejectsInvalid() {
         assertNull(TagSyntax.normalizeInlinePayload("   "))
         assertNull(TagSyntax.normalizeInlinePayload("a\nb"))

@@ -3,9 +3,8 @@ package dev.irodori.tts.core
 /**
  * Pure tag-editing model for the STEP2 editor.
  *
- * The prose body is the immutable source of truth: tags placed through the editor are
- * overlays anchored to character offsets and are only serialized into the prompt when
- * composing. No edit operation rewrites characters of [TagEditState.body].
+ * A document snapshot owns prose and anchored overlays. Editing prose rebases the
+ * overlays atomically; serialization never rewrites the stored prose.
  *
  * The placement model keeps an optional [TagPlacement.parentId] and allows a tree of
  * spans, so future versions can support nested scoped tags without changing storage.
@@ -60,9 +59,11 @@ data class TagDocument(
     fun composeBody(): String {
         if (placements.isEmpty()) return body
         val valid = placements.filter { placement ->
-            placement.start in 0..body.length && when (placement.kind) {
-                PlacementKind.INLINE -> true
-                PlacementKind.SCOPE -> placement.end in 0..body.length && placement.start < placement.end
+            body.isNotBlank() && placement.status == PlacementStatus.ACTIVE &&
+                placement.start in 0..body.length && when (placement.kind) {
+                PlacementKind.INLINE -> TagSyntax.normalizeInlinePayload(placement.payload) == placement.payload
+                PlacementKind.SCOPE -> TagSyntax.isSupportedScope(placement.payload) &&
+                    placement.end in 0..body.length && placement.start < placement.end
             }
         }
         val sb = StringBuilder(body.length + valid.size * 12)
@@ -113,6 +114,14 @@ data class TagEditState(
             redoStack = emptyList(),
         )
     }
+
+    fun editBody(text: String, replace: Boolean = false): TagEditState = commit { doc ->
+        doc.copy(body = text, placements = if (replace) emptyList() else TagRebase.rebase(doc.body, text, doc.placements))
+    }
+
+    fun importBody(result: TagImportResult): TagEditState =
+        commit { it.copy(body = result.body, placements = result.placements) }
+            .copy(nextId = maxOf(nextId, (result.placements.maxOfOrNull { it.id } ?: 0L) + 1))
 
     fun addInline(payload: String, offset: Int): TagEditState {
         val normalized = TagSyntax.normalizeInlinePayload(payload) ?: return this
@@ -429,6 +438,7 @@ object TagImport {
 /** Maps tag anchors across a STEP1 prose edit without silently dropping tags. */
 object TagRebase {
     fun rebase(old: String, new: String, placements: List<TagPlacement>): List<TagPlacement> {
+        if (old.isBlank() || new.isBlank()) return emptyList()
         if (old == new) return placements
         var prefix = 0
         val minLen = minOf(old.length, new.length)
@@ -443,33 +453,23 @@ object TagRebase {
         val oldChangeEnd = old.length - suffix
         val newChangeEnd = new.length - suffix
 
-        fun mapOffset(offset: Int): Pair<Int, Boolean> = when {
-            offset <= prefix -> offset to false
-            offset >= oldChangeEnd -> (offset + delta).coerceIn(0, new.length) to false
-            else -> prefix.coerceIn(0, new.length) to true
-        }
-
-        return placements.map { p ->
-            val (mappedStart, startChanged) = mapOffset(p.start)
-            if (p.kind == PlacementKind.INLINE) {
-                p.copy(
-                    start = mappedStart,
-                    end = mappedStart,
-                    status = if (startChanged) PlacementStatus.NEEDS_REVIEW else PlacementStatus.ACTIVE,
-                )
-            } else {
-                val (mappedEnd, endChanged) = mapOffset(p.end)
-                val s = mappedStart.coerceIn(0, new.length)
-                val e = mappedEnd.coerceIn(s, new.length)
-                p.copy(
-                    start = s,
-                    end = if (e > s) e else s,
-                    status = if (startChanged || endChanged || e <= s) {
-                        PlacementStatus.NEEDS_REVIEW
-                    } else {
-                        PlacementStatus.ACTIVE
-                    },
-                )
+        if (prefix == 0 && suffix == 0) return emptyList()
+        return placements.mapNotNull { p ->
+            when {
+                p.start >= oldChangeEnd -> p.copy(start = p.start + delta, end = p.end + delta)
+                p.kind == PlacementKind.INLINE -> p.takeIf {
+                    p.start < prefix || (p.start == prefix && newChangeEnd > prefix)
+                }
+                p.end <= prefix -> p
+                p.start >= prefix && p.end <= oldChangeEnd -> {
+                    if (newChangeEnd == prefix) null else p.copy(
+                        start = prefix, end = newChangeEnd, status = PlacementStatus.NEEDS_REVIEW,
+                    )
+                }
+                else -> p.copy(
+                    start = if (p.start < prefix) p.start else newChangeEnd,
+                    end = if (p.end > oldChangeEnd) p.end + delta else prefix,
+                ).takeIf { it.start < it.end }
             }
         }
     }
