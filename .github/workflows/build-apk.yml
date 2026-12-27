@@ -69,7 +69,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Run unit tests
-        run: ./gradlew testStandardDebugUnitTest --stacktrace
+        run: ./gradlew testStandardDebugUnitTest testPerformanceDebugUnitTest testSuperPerformanceDebugUnitTest --stacktrace
 
       - name: KV prefix planner tests (host C++)
         run: |
@@ -81,8 +81,8 @@ jobs:
       - name: Build debug APK (standard)
         run: ./gradlew assembleStandardDebug --stacktrace
 
-      - name: Build release APKs (standard + performance, debug-signed, directly installable)
-        run: ./gradlew assembleStandardRelease assemblePerformanceRelease --stacktrace
+      - name: Build all three release APKs
+        run: ./gradlew assembleStandardRelease assemblePerformanceRelease assembleSuperPerformanceRelease --stacktrace
 
       - name: ggml profile host test
         run: |
@@ -144,13 +144,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload release APKs (standard + performance)
+      - name: Upload all three release APKs
         uses: actions/upload-artifact@v7
         with:
           name: irodori-tts-release-apk
           path: |
             app/build/outputs/apk/standard/release/*.apk
             app/build/outputs/apk/performance/release/*.apk
+            app/build/outputs/apk/superPerformance/release/*.apk
           if-no-files-found: error
           retention-days: 30
 

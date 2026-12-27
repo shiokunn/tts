@@ -1,0 +1,1137 @@
+--- a/src/engines/irodori-tts-engine.cpp
++++ b/src/engines/irodori-tts-engine.cpp
+@@ -47,7 +47,8 @@
+             r.history = synth_.encode_history(preceding, synth_.sample_rate());
+         }
+         r.seed = (uint64_t) values.integer(SPEECH_OPT_SEED);
+-        r.steps = (int) values.integer(SPEECH_OPT_STEPS);
++        r.decoder = synth_.codec().selected();
++        if (!synth_.fixed_steps()) r.steps = (int) values.integer(SPEECH_OPT_STEPS);
+         r.length.seconds = values.has(SPEECH_OPT_SECONDS) ? values.number(SPEECH_OPT_SECONDS) : 0;
+         r.length.duration_scale = values.number(SPEECH_OPT_DURATION_SCALE);
+         r.length.speed = values.number(SPEECH_OPT_SPEED);
+@@ -81,7 +82,8 @@
+         for (const char * text : {"あ。", "明日の東京は晴れで、最高気温は二十四度の予報です。"}) {
+             irodori::Request warmup;
+             warmup.text = text;
+-            warmup.steps = kWarmUpSteps;
++            warmup.decoder = synth_.codec().selected();
++            if (!synth_.fixed_steps()) warmup.steps = kWarmUpSteps;
+             synth_.synthesize(warmup, silence, [](const float *, size_t) { return true; });
+         }
+     }
+@@ -185,8 +187,9 @@
+         {SPEECH_OPT_SPEED, false, true, 1.0, m.f32("irodori-tts.length.min_speed"), m.f32("irodori-tts.length.max_speed")},
+         {SPEECH_OPT_SECONDS, false, true, std::nullopt, m.f32("irodori-tts.length.min_seconds"), m.f32("irodori-tts.length.max_seconds")},
+         {SPEECH_OPT_DURATION_SCALE, false, true, 1.0, 0, INFINITY, true},
+-        {SPEECH_OPT_STEPS, false, true, (int64_t) m.u32("irodori-tts.sampler.default_steps"), 1, (double) INT_MAX},
+     };
++    if (irodori::flow_of(m) != irodori::Flow::Pdd)
++        info.options.push_back({SPEECH_OPT_STEPS, false, true, (int64_t) m.u32("irodori-tts.sampler.default_steps"), 1, (double) INT_MAX});
+     const bool caption = m.boolean("irodori-tts.caption_condition");
+     if (caption) {
+         info.options.push_back({SPEECH_OPT_INSTRUCTIONS, false, true, std::string()});
+@@ -195,7 +198,7 @@
+                               m.path() + " has layout " + std::to_string(m.layout_version()) +
+                                   ", which lacks the caption's encoder that instructions need; " + m.remedy()});
+     }
+-    const bool rf = m.one_of("irodori-tts.flow", {"meanflow", "rf_velocity"}) == "rf_velocity";
++    const bool rf = irodori::flow_of(m) == irodori::Flow::Rf;
+     const std::string s = "irodori-tts.sampler.";
+     if (rf) {
+         std::vector<std::string> modes(std::begin(irodori::kGuidanceModes), std::end(irodori::kGuidanceModes));
+--- a/src/families/irodori-tts/codec.cpp
++++ b/src/families/irodori-tts/codec.cpp
+@@ -1,6 +1,7 @@
+ #include "codec.h"
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <chrono>
+ #include <cmath>
+ #include <stdexcept>
+@@ -8,7 +9,36 @@
+ 
+ #include "error.h"
+ 
++#include "ggml-cpu.h"
++#ifdef __aarch64__
++#include <arm_neon.h>
++#endif
++
+ namespace irodori {
++// Snapshot only during synchronous speech_model_load. No process-wide environment flags.
++thread_local int load_mode = 0;
++extern "C" void irodori_load_mode(int mode) { load_mode = mode; }
++
++// codec28 overlap: fuse the two tap gathers, zero edges and bias, retaining the F32 GEMM.
++static void overlap(ggml_tensor *dst, int ith, int nth, void *) {
++    const auto *z = dst->src[0];
++    const int64_t s = z->ne[1]/2, c = z->ne[0], t = dst->ne[1];
++    const auto *bias = static_cast<const float *>(dst->src[1]->data);
++    for (int64_t i = t*ith/nth; i < t*(ith+1)/nth; ++i) {
++        const auto j = (i/s)*2*s+s/2+i%s, other = j+(i%s<s/2 ? -s : s);
++        const auto *own = static_cast<const float *>(z->data)+j*c;
++        const auto *edge = other<0 || other>=2*t ? nullptr : static_cast<const float *>(z->data)+other*c;
++        auto *y = static_cast<float *>(dst->data)+i*c;
++        int64_t r = 0;
++#ifdef __aarch64__
++        for (; r+4<=c; r+=4) {
++            const auto b = edge ? vld1q_f32(edge+r) : vdupq_n_f32(0);
++            vst1q_f32(y+r, vaddq_f32(vaddq_f32(vld1q_f32(own+r), b), vld1q_f32(bias+r)));
++        }
++#endif
++        for (; r<c; ++r) y[r] = (own[r]+(edge ? edge[r] : 0.f))+bias[r];
++    }
++}
+ 
+ /*
+  * Activations are channel-first ([channels, samples], ne0 = channels), so a convolution of width K runs as
+@@ -25,6 +55,15 @@
+ struct Convolutions {
+     Graph & g;
+     const ModelFile & m;
++    const std::map<std::string, ggml_tensor *> *quantized = nullptr;
++    bool fast = false;
++    ggml_tensor *weight(const std::string &key) const {
++        if (quantized) {
++            auto it = quantized->find(key);
++            if (it != quantized->end()) return it->second;
++        }
++        return m.tensor(key);
++    }
+ 
+     ggml_context * ctx() const { return g.ctx(); }
+ 
+@@ -37,7 +76,7 @@
+ 
+     /** A stride-1 convolution with symmetric padding; weight ne = [in, out, k]. */
+     ggml_tensor * conv(ggml_tensor * x, const std::string & name, int dilation = 1) {
+-        ggml_tensor * w = m.tensor(name + ".weight");
++        ggml_tensor * w = weight(name + ".weight");
+         const int64_t in = w->ne[0], out = w->ne[1], k_width = w->ne[2], t = x->ne[1];
+         ggml_tensor * y = nullptr;
+         if (in == 1) {
+@@ -81,9 +120,17 @@
+ 
+     /** The transposed convolution of width 2s, stride s and padding s / 2; weight ne = [in, out, 2s]. */
+     ggml_tensor * up(ggml_tensor * x, const std::string & name, int stride) {
+-        ggml_tensor * w = m.tensor(name + ".weight");
++        ggml_tensor * w = weight(name + ".weight");
+         const int64_t in = w->ne[0], out = w->ne[1], k_width = w->ne[2], frames = x->ne[1], half = stride / 2;
+         ggml_tensor * z = ggml_reshape_3d(ctx(), mul_mat(ctx(), ggml_reshape_2d(ctx(), w, in, out * k_width), x), out, k_width, frames);
++        auto *bias = m.tensor(name + ".bias");
++        if (fast && stride > 0 && stride%2 == 0 && k_width == 2*stride &&
++            z->type == GGML_TYPE_F32 && ggml_is_contiguous(z) && bias->type == GGML_TYPE_F32 &&
++            ggml_nelements(bias) == out && ggml_is_contiguous(bias)) {
++            ggml_tensor *args[] = {z, bias};
++            return ggml_custom_4d(ctx(), GGML_TYPE_F32, out, stride*frames, 1, 1, args, 2,
++                                  overlap, GGML_N_TASKS_MAX, nullptr);
++        }
+         auto taps = [&](int64_t first_tap, int64_t taps_n, int64_t first_frame, int64_t frames_n) {
+             return ggml_cont(ctx(), ggml_view_3d(ctx(), z, out, taps_n, frames_n, z->nb[1], z->nb[2],
+                                                  first_tap * z->nb[1] + first_frame * z->nb[2]));
+@@ -121,20 +168,20 @@
+  * output frame from its input frame and the one before and the second half from it and the one after, turns r samples
+  * beyond its output's into ceil((r + s / 2) / s) beyond its input's.
+  */
+-int decoder_reach(const ModelFile & m, const std::vector<int32_t> & rates) {
++int decoder_reach(const ModelFile & m, const std::string & prefix, const std::vector<int32_t> & rates) {
+     int64_t reach = 0;
+     auto conv = [&](const std::string & name, int64_t dilation) { reach += (m.width(name + ".weight", 2) - 1) * dilation / 2; };
+-    conv("codec.dec.conv_out", 1);
++    conv(prefix + "conv_out", 1);
+     for (size_t i = rates.size(); i-- > 0;) {
+-        const std::string b = "codec.dec.blk." + std::to_string(i);
++        const std::string b = prefix + "blk." + std::to_string(i);
+         for (int j = 0, dilation = 1; j < kCodecResidualUnits; j++, dilation *= 3) {
+             conv(b + ".res." + std::to_string(j) + ".conv1", dilation);
+             conv(b + ".res." + std::to_string(j) + ".conv2", 1);
+         }
+         reach = (reach + rates[i] / 2 + rates[i] - 1) / rates[i];
+     }
+-    conv("codec.dec.conv_in", 1);
+-    conv("codec.dec.in_proj", 1);
++    conv(prefix + "conv_in", 1);
++    conv(prefix + "in_proj", 1);
+     return (int) reach;
+ }
+ 
+@@ -149,6 +196,15 @@
+ 
+ }  // namespace
+ 
++bool valid_decoder_name(const std::string & name) {
++    if (name.empty() || name.size() > 16 || name == kOwnDecoder) return false;
++    return std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum((unsigned char) c) || c == '-'; });
++}
++
++std::string decoder_prefix(const std::string & name) {
++    return name == kOwnDecoder || name.empty() ? "codec.dec." : "codec.distilled." + name + ".";
++}
++
+ Codec::Codec(const ModelFile & m, ggml_backend_t backend) : backend_(backend), m_(m) {
+     sample_rate_ = (int) m.u32("speech.sample_rate");
+     hop_ = (int) m.u32("irodori-tts.codec.hop_length");
+@@ -156,7 +212,57 @@
+     encoder_rates_ = m.i32_array("irodori-tts.codec.encoder_rates");
+     decoder_rates_ = m.i32_array("irodori-tts.codec.decoder_rates");
+     sha256_ = m.str("irodori-tts.codec.sha256");
+-    decoder_margin_ = decoder_reach(m, decoder_rates_);
++    decoders_ = {kOwnDecoder};
++    for (const std::string & name : m.str_array("irodori-tts.codec.distilled_decoders")) decoders_.push_back(name);
++    for (const std::string & name : decoders_) decoder_margins_.push_back(decoder_reach(m, decoder_prefix(name), decoder_rates_));
++    fast_ = load_mode != 0 && ggml_backend_is_cpu(backend_);
++    if (fast_ && (load_mode & 2)) {
++        selected_ = decoder_index("w768-48k");
++        if (sample_rate_ != 48000 || hop_ != 1920 || latent_dim_ != 32 ||
++            decoder_rates_ != std::vector<int32_t>{12,10,8,2} ||
++            m.width("codec.distilled.w768-48k.conv_in.weight", 1) != 768)
++            throw std::runtime_error("Incompatible w768-48k decoder");
++    }
++    if (fast_ && (load_mode & 4)) {
++        const auto prefix = decoder_prefix(decoders_.at(selected_));
++        std::vector<std::pair<std::string, ggml_tensor *>> sources;
++        for (int64_t i = 0; i < m.tensor_count(); ++i) {
++            const auto name = m.tensor_name(i);
++            if (name.rfind(prefix, 0) != 0 || name.size() < 7 ||
++                name.compare(name.size() - 7, 7, ".weight") != 0) continue;
++            auto * w = m.tensor(name);
++            if (w->type == GGML_TYPE_F32 && w->ne[0] >= 32 && w->ne[0] % 32 == 0 &&
++                w->ne[3] == 1 && ggml_is_contiguous(w)) sources.emplace_back(name, w);
++        }
++        if (sources.empty()) throw std::runtime_error("No eligible Q8 decoder weights");
++        {
++            q8_ctx_.reset(ggml_init({sources.size() * ggml_tensor_overhead(), nullptr, true}));
++            if (!q8_ctx_) throw std::runtime_error("codec Q8 context allocation failed");
++            for (const auto & entry : sources) {
++                auto * w = entry.second;
++                q8_weights_[entry.first] = ggml_new_tensor_3d(q8_ctx_.get(), GGML_TYPE_Q8_0,
++                                                             w->ne[0], w->ne[1], w->ne[2]);
++            }
++            q8_buffer_.reset(ggml_backend_alloc_ctx_tensors_from_buft(
++                q8_ctx_.get(), ggml_backend_get_default_buffer_type(backend_)));
++            if (!q8_buffer_) throw std::runtime_error("codec Q8 buffer allocation failed");
++            for (const auto & entry : sources) {
++                auto * w = entry.second;
++                auto * dest = q8_weights_.at(entry.first);
++                std::vector<float> row(w->ne[0]);
++                std::vector<uint8_t> packed(ggml_nbytes(dest));
++                for (int64_t k = 0; k < w->ne[2]; ++k)
++                    for (int64_t o = 0; o < w->ne[1]; ++o) {
++                        ggml_backend_tensor_get(w, row.data(), k * w->nb[2] + o * w->nb[1],
++                                                row.size() * sizeof(float));
++                        ggml_quantize_chunk(GGML_TYPE_Q8_0, row.data(),
++                            packed.data() + k * dest->nb[2] + o * dest->nb[1],
++                            0, 1, w->ne[0], nullptr);
++                    }
++                ggml_backend_tensor_set(dest, packed.data(), 0, packed.size());
++            }
++        }
++    }
+     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+ }
+ 
+@@ -202,21 +308,28 @@
+     return latent;
+ }
+ 
+-ggml_tensor * Codec::build_decoder(Graph & g, const std::vector<float> & latent, std::vector<ggml_tensor *> * stages) const {
+-    Convolutions l{g, m_};
++int Codec::decoder_index(const std::string & name) const {
++    const auto it = std::find(decoders_.begin(), decoders_.end(), name);
++    if (it == decoders_.end()) throw std::logic_error("the file holds no decoder " + name);
++    return (int) (it - decoders_.begin());
++}
++
++ggml_tensor * Codec::build_decoder(Graph & g, const std::vector<float> & latent, std::vector<ggml_tensor *> * stages, int decoder) const {
++    Convolutions l{g, m_, &q8_weights_, fast_};
++    const std::string p = decoder_prefix(decoders_.at((size_t) decoder));
+     const int64_t frames = (int64_t) latent.size() / latent_dim_;
+     if (frames < 2) throw std::runtime_error("the decoder takes at least two frames at once");
+-    ggml_tensor * x = l.conv(g.input(latent, latent_dim_, frames), "codec.dec.in_proj");
++    ggml_tensor * x = l.conv(g.input(latent, latent_dim_, frames), p + "in_proj");
+     if (stages) stages->push_back(x);
+-    x = l.conv(x, "codec.dec.conv_in");
++    x = l.conv(x, p + "conv_in");
+     if (stages) stages->push_back(x);
+     for (size_t i = 0; i < decoder_rates_.size(); i++) {
+-        const std::string b = "codec.dec.blk." + std::to_string(i);
++        const std::string b = p + "blk." + std::to_string(i);
+         x = l.up(l.snake(x, b + ".snake"), b + ".up", decoder_rates_[i]);
+         for (int j = 0, dilation = 1; j < kCodecResidualUnits; j++, dilation *= 3) x = l.residual(x, b + ".res." + std::to_string(j), dilation);
+         if (stages) stages->push_back(x);
+     }
+-    return ggml_tanh(g.ctx(), l.conv(l.snake(x, "codec.dec.out_snake"), "codec.dec.conv_out"));
++    return ggml_tanh(g.ctx(), l.conv(l.snake(x, p + "out_snake"), p + "conv_out"));
+ }
+ 
+ int next_window(const WindowRule & rule, const DecodeProgress & p) {
+@@ -230,7 +343,8 @@
+     return floor_takes < rule.floor * rule.frame_seconds ? rule.floor : most;
+ }
+ 
+-void Codec::decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink) {
++void Codec::decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink, int decoder) {
++    const int margin = decoder_margin(decoder);
+     using Clock = std::chrono::steady_clock;
+     const int64_t frames = (int64_t) latent.size() / latent_dim_;
+     const int64_t needed = std::min(frames, (samples + hop_ - 1) / hop_);
+@@ -248,14 +362,14 @@
+         const int64_t b = a + window;
+         // The margin, then frames past it up to the fewest a window decodes, after the window or, where the latent
+         // ends, before it.
+-        int64_t from = std::max<int64_t>(0, a - decoder_margin_), to = std::min(frames, b + decoder_margin_);
++        int64_t from = std::max<int64_t>(0, a - margin), to = std::min(frames, b + margin);
+         if (to - from < kDecoderLeastFrames) {
+             to = std::min(frames, from + kDecoderLeastFrames);
+             from = std::max<int64_t>(0, to - kDecoderLeastFrames);
+         }
+         const Clock::time_point start = Clock::now();
+         Graph g;
+-        ggml_tensor * out = build_decoder(g, std::vector<float>(latent.begin() + from * latent_dim_, latent.begin() + to * latent_dim_));
++        ggml_tensor * out = build_decoder(g, std::vector<float>(latent.begin() + from * latent_dim_, latent.begin() + to * latent_dim_), nullptr, decoder);
+         g.output(out);
+         g.compute(backend_, allocr_);
+         const std::vector<float> audio = Graph::read(out);
+--- a/src/families/irodori-tts/codec.h
++++ b/src/families/irodori-tts/codec.h
+@@ -2,6 +2,7 @@
+ 
+ #include <functional>
+ #include <memory>
++#include <map>
+ #include <string>
+ #include <vector>
+ 
+@@ -14,6 +15,18 @@
+ 
+ /** The residual units of each encoder and decoder block, of dilations 1, 3 and 9, as the official module builds them. */
+ constexpr int kCodecResidualUnits = 3;
++
++/** The name of the codec's own decoder, beside the distilled decoders a file holds under names of their own. */
++constexpr const char * kOwnDecoder = "original";
++
++/**
++ * Whether `name` may name a distilled decoder: from 1 to 16 letters, digits and hyphens, so that every tensor's name
++ * fits ggml's, and not the codec's own.
++ */
++bool valid_decoder_name(const std::string & name);
++
++/** The prefix of the tensors of the decoder `name`: "codec.dec." for the codec's own, "codec.distilled.<name>." otherwise. */
++std::string decoder_prefix(const std::string & name);
+ 
+ /** Called with each piece of audio as it is decoded; returning false stops the decoding. */
+ using AudioSink = std::function<bool(const float * samples, size_t n)>;
+@@ -65,13 +78,16 @@
+ 
+ /**
+  * Semantic-DACVAE-Japanese-32dim, the codec of Irodori-TTS: 48 kHz audio and a 32-dimensional latent at
+- * 25 frames a second. Every convolution is non-causal with symmetric padding.
++ * 25 frames a second. Every convolution is non-causal with symmetric padding. A file may hold distilled decoders beside
++ * the codec's own, of the same layers with fewer channels, which turn the same latent into audio at the same rate; a
++ * decoder is chosen by its index in decoders(), the codec's own first.
+  */
+ class Codec {
+ public:
+     /** The codec of the model file `m`, which outlives it. */
+     Codec(const ModelFile & m, ggml_backend_t backend);
+     ~Codec();
++    int selected() const { return selected_; }
+     Codec(const Codec &) = delete;
+     Codec & operator=(const Codec &) = delete;
+ 
+@@ -92,30 +108,44 @@
+     /** The encoder's output [latent_dim, samples / hop] for `samples` that are a whole number of frames. */
+     ggml_tensor * build_encoder(Graph & g, const std::vector<float> & samples) const;
+ 
++    /** The names of the decoders, kOwnDecoder first. */
++    const std::vector<std::string> & decoders() const { return decoders_; }
++    /** The index of the decoder `name` in decoders(); throws if the file holds none of that name. */
++    int decoder_index(const std::string & name) const;
++
+     /**
+-     * The audio [1, frames * hop] of a latent, row-major [frames, latent_dim], of at least two frames.
+-     * `stages`, when given, receives the output of the input projection, of the first convolution and of
++     * The audio [1, frames * hop] of a latent, row-major [frames, latent_dim], of at least two frames, by the decoder
++     * `decoder`. `stages`, when given, receives the output of the input projection, of the first convolution and of
+      * each upsampling block.
+      */
+-    ggml_tensor * build_decoder(Graph & g, const std::vector<float> & latent, std::vector<ggml_tensor *> * stages = nullptr) const;
++    ggml_tensor * build_decoder(Graph & g, const std::vector<float> & latent, std::vector<ggml_tensor *> * stages = nullptr,
++                                int decoder = 0) const;
+ 
+     /**
+-     * Decodes the first `samples` samples of a latent, row-major [frames, latent_dim], in windows of the sizes `choose`
+-     * gives as it measures the decoding, the first included, each with enough frames around it that its samples are
+-     * those of decoding the whole latent at once, and passes each window's samples to `sink`.
++     * Decodes the first `samples` samples of a latent, row-major [frames, latent_dim], by the decoder `decoder`, in
++     * windows of the sizes `choose` gives as it measures the decoding, the first included, each with enough frames
++     * around it that its samples are those of decoding the whole latent at once, and passes each window's samples to
++     * `sink`.
+      */
+-    void decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink);
++    void decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink, int decoder = 0);
+ 
+     /** The frames on each side of a window that the encoder's receptive field reaches. */
+     static constexpr int kEncoderMargin = 8;
+-    /** The frames on each side of a window that the decoder's receptive field reaches, which its layers give. */
+-    int decoder_margin() const { return decoder_margin_; }
++    /** The frames on each side of a window that the receptive field of the decoder `decoder` reaches, which its layers give. */
++    int decoder_margin(int decoder = 0) const { return decoder_margins_[(size_t) decoder]; }
+ 
+ private:
+     ggml_backend_t backend_;
+     const ModelFile & m_;
+     ggml_gallocr_t allocr_ = nullptr;
+-    int sample_rate_ = 0, hop_ = 0, latent_dim_ = 0, decoder_margin_ = 0;
++    int sample_rate_ = 0, hop_ = 0, latent_dim_ = 0;
++    int selected_ = 0;
++    bool fast_ = false;
++    std::unique_ptr<ggml_context, decltype(&ggml_free)> q8_ctx_{nullptr, ggml_free};
++    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> q8_buffer_{nullptr, ggml_backend_buffer_free};
++    std::map<std::string, ggml_tensor *> q8_weights_;
++    std::vector<std::string> decoders_;
++    std::vector<int> decoder_margins_;
+     std::string sha256_;
+     std::vector<int32_t> encoder_rates_, decoder_rates_;
+ };
+--- a/src/families/irodori-tts/dit.cpp
++++ b/src/families/irodori-tts/dit.cpp
+@@ -14,8 +14,13 @@
+  * audio's keys, at each patch's first frame. The other conditions' keys and values carry no position.
+  */
+ 
++Flow flow_of(const ModelFile & m) {
++    const std::string flow = m.one_of("irodori-tts.flow", {"rf_velocity", "meanflow", "pdd"});
++    return flow == "meanflow" ? Flow::MeanFlow : flow == "pdd" ? Flow::Pdd : Flow::Rf;
++}
++
+ Dit::Dit(const ModelFile & m, ggml_backend_t backend, std::optional<Attention> attention) : m_(m) {
+-    meanflow_ = m.one_of("irodori-tts.flow", {"meanflow", "rf_velocity"}) == "meanflow";
++    flow_ = flow_of(m);
+     dim_ = (int) m.u32("irodori-tts.dit.dim");
+     heads_ = (int) m.u32("irodori-tts.dit.num_heads");
+     layers_ = (int) m.u32("irodori-tts.dit.num_layers");
+@@ -39,7 +44,7 @@
+     return out;
+ }
+ 
+-ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames, float t, float delta, const Conditions & c,
++ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames, const Step & step, const Conditions & c,
+                          const std::vector<Branch> & branch_list, const SpeakerScale & scale, std::vector<ggml_tensor *> * blocks,
+                          ggml_tensor ** cond_out) const {
+     ggml_context * ctx = g.ctx();
+@@ -61,8 +66,8 @@
+         x = ggml_silu(ctx, mul_mat(ctx, m_.tensor(prefix + ".1"), x));
+         return mul_mat(ctx, m_.tensor(prefix + ".2"), x);
+     };
+-    ggml_tensor * cond = mlp3("dit.cond", g.input(timestep_embedding(t, timestep_dim_), timestep_dim_));
+-    if (meanflow_) cond = ggml_add(ctx, cond, mlp3("dit.delta_cond", g.input(timestep_embedding(delta, timestep_dim_), timestep_dim_)));
++    ggml_tensor * cond = mlp3("dit.cond", g.input(timestep_embedding(step.t, timestep_dim_), timestep_dim_));
++    if (meanflow()) cond = ggml_add(ctx, cond, mlp3("dit.delta_cond", g.input(timestep_embedding(step.delta, timestep_dim_), timestep_dim_)));
+     if (cond_out) *cond_out = cond;
+     auto chunk = [&](int k) { return ggml_view_1d(ctx, cond, dim_, (size_t) k * dim_ * ggml_element_size(cond)); };
+ 
+@@ -186,7 +191,14 @@
+         x = ggml_add(ctx, x, ggml_mul(ctx, l.swiglu(h, b), gate));
+         if (blocks) blocks->push_back(x);
+     }
+-    return l.linear(l.rms(x, "dit.out_norm"), "dit.out_proj");
++    x = l.rms(x, "dit.out_norm");
++    if (flow_ != Flow::Pdd) return l.linear(x, "dit.out_proj");
++    // PDD's output channel s * latent_dim + d is channel d of step s's velocity, so a step multiplies by its head's rows
++    // alone.
++    ggml_tensor * w = m_.tensor("dit.out_proj.weight"), * bias = m_.tensor("dit.out_proj.bias");
++    const size_t first = (size_t) step.head * latent_dim_;
++    ggml_tensor * head = ggml_view_2d(ctx, w, w->ne[0], latent_dim_, w->nb[1], first * w->nb[1]);
++    return ggml_add(ctx, mul_mat(ctx, head, x), ggml_view_1d(ctx, bias, latent_dim_, first * ggml_element_size(bias)));
+ }
+ 
+ }  // namespace irodori
+--- a/src/families/irodori-tts/dit.h
++++ b/src/families/irodori-tts/dit.h
+@@ -59,32 +59,51 @@
+ };
+ 
+ /**
++ * What a model's DiT gives a sampler step: RF's velocity at a time, which a request's guidance combines over branches;
++ * MeanFlow's mean velocity over the step's interval; or PDD's velocity over one block of a fixed schedule, from the
++ * output's head of that block. MeanFlow and PDD were distilled with the guidance and take none.
++ */
++enum class Flow { Rf, MeanFlow, Pdd };
++
++/** The flow of the file `m`, by irodori-tts.flow. */
++Flow flow_of(const ModelFile & m);
++
++/** A sampler step as the DiT takes it: its time, its interval for MeanFlow, and for PDD the head its velocity comes from. */
++struct Step {
++    float t = 0;
++    float delta = 0;
++    int head = 0;
++};
++
++/**
+  * The text-to-latent DiT of Irodori-TTS: blocks of joint attention over the latent and the conditions,
+  * each modulated by the step's time through a low-rank AdaLN. A MeanFlow model also takes the step's
+- * interval.
++ * interval; a PDD model's output holds a head for each of its steps.
+  */
+ class Dit {
+ public:
+     /** The DiT of `m` on `backend`, attending as `attention` says or, without it, as attention_on() chooses. */
+     Dit(const ModelFile & m, ggml_backend_t backend, std::optional<Attention> attention = std::nullopt);
+ 
+-    bool meanflow() const { return meanflow_; }
++    Flow flow() const { return flow_; }
++    bool meanflow() const { return flow_ == Flow::MeanFlow; }
++    /** Whether a request's guidance runs, which only RF's sampler takes. */
++    bool guided() const { return flow_ == Flow::Rf; }
+     Attention attention() const { return attention_; }
+     int latent_dim() const { return latent_dim_; }
+ 
+     /**
+-     * The velocity [latent_dim, frames, branches] of the latent x (row-major [frames, latent_dim]) at time t, with
+-     * `delta` the step's interval for a MeanFlow model, for each of `branches`, which form the batch, with the speaker's
+-     * keys and values scaled by `scale` in the branches it reaches. `blocks`, when given, receives each block's output
+-     * and `cond` the timestep condition.
++     * The velocity [latent_dim, frames, branches] of the latent x (row-major [frames, latent_dim]) at the step `step`,
++     * for each of `branches`, which form the batch, with the speaker's keys and values scaled by `scale` in the branches
++     * it reaches. `blocks`, when given, receives each block's output and `cond` the timestep condition.
+      */
+-    ggml_tensor * build(Graph & g, const std::vector<float> & x, int frames, float t, float delta, const Conditions & c,
++    ggml_tensor * build(Graph & g, const std::vector<float> & x, int frames, const Step & step, const Conditions & c,
+                         const std::vector<Branch> & branches, const SpeakerScale & scale = {}, std::vector<ggml_tensor *> * blocks = nullptr,
+                         ggml_tensor ** cond = nullptr) const;
+ 
+ private:
+     const ModelFile & m_;
+-    bool meanflow_;
++    Flow flow_;
+     int dim_, heads_, layers_, latent_dim_, timestep_dim_;
+     float eps_, theta_;
+     Attention attention_;
+--- a/src/families/irodori-tts/duration.h
++++ b/src/families/irodori-tts/duration.h
+@@ -109,6 +109,8 @@
+ 
+     /** The most frames a request speaks, or a continuation, which leaves room for the shortest history. */
+     int longest_frames(bool continuation) const { return continuation ? continued_max_frames_ : max_frames_; }
++    /** The fewest frames a request speaks, which a shorter prediction at a scale and a speed of 1 is raised to. */
++    int shortest_frames() const { return min_frames_; }
+ 
+ private:
+     const ModelFile & m_;
+--- a/src/families/irodori-tts/layout.cpp
++++ b/src/families/irodori-tts/layout.cpp
+@@ -67,6 +67,39 @@
+                  {{"snake1.alpha", {c}, kF32}, {"snake1.inv_alpha", {c}, kF32}, {"conv1.weight", {c, c, kConvWidth}, kF32},
+                   {"conv1.bias", {c}, kF32},   {"snake2.alpha", {c}, kF32},     {"snake2.inv_alpha", {c}, kF32},
+                   {"conv2.weight", {c, c, 1}, kF32}, {"conv2.bias", {c}, kF32}});
++}
++
++/**
++ * The tensors of a decoder, "<prefix>*": the projection of the latent of `latent` channels to the codec's `codec_latent`,
++ * a first convolution to the width of <prefix>conv_in.weight, a block for each of `rates`, each halving the channels, and
++ * the last Snake and convolution to the waveform.
++ */
++void add_decoder(std::vector<TensorSpec> & t, const ModelFile & m, const std::string & prefix, int64_t latent, int64_t codec_latent,
++                 const std::vector<int32_t> & rates) {
++    const int64_t width = m.width(prefix + "conv_in.weight", 1);
++    std::vector<int64_t> channels = {width};
++    for (size_t b = 0; b < rates.size(); b++) {
++        require(channels.back() % 2 == 0, m,
++                prefix + "conv_in.weight has " + std::to_string(width) + " outputs, which the decoder's blocks cannot each halve");
++        channels.push_back(channels.back() / 2);
++    }
++    const int64_t out = channels.back();
++    add_block(t, prefix,
++              {{"in_proj.weight", {latent, codec_latent, 1}, kF32},
++               {"in_proj.bias", {codec_latent}, kF32},
++               {"conv_in.weight", {codec_latent, width, kConvWidth}, kF32},
++               {"conv_in.bias", {width}, kF32},
++               {"out_snake.alpha", {out}, kF32},
++               {"out_snake.inv_alpha", {out}, kF32},
++               {"conv_out.weight", {out, 1, kConvWidth}, kF32},
++               {"conv_out.bias", {1}, kF32}});
++    for (size_t b = 0; b < rates.size(); b++) {
++        const int64_t in = channels[b], o = channels[b + 1];
++        const std::string block = prefix + "blk." + std::to_string(b) + ".";
++        add_block(t, block,
++                  {{"snake.alpha", {in}, kF32}, {"snake.inv_alpha", {in}, kF32}, {"up.weight", {in, o, 2 * (int64_t) rates[b]}, kF32}, {"up.bias", {o}, kF32}});
++        add_residual_units(t, block, o);
++    }
+ }
+ 
+ /**
+@@ -126,7 +159,8 @@
+ std::vector<TensorSpec> model_tensors(const ModelFile & m) {
+     check_model_keys(m, "synthesis", "checked");
+     const std::string p = "irodori-tts.";
+-    const bool meanflow = m.one_of(p + "flow", {"meanflow", "rf_velocity"}) == "meanflow";
++    const std::string flow = m.one_of(p + "flow", {"rf_velocity", "meanflow", "pdd"});
++    const bool rf = flow == "rf_velocity", meanflow = flow == "meanflow", pdd = flow == "pdd";
+     const int latent = m.size(p + "latent_dim");
+     m.f32(p + "norm_eps");
+     m.f32(p + "rope_theta");
+@@ -172,17 +206,17 @@
+         require(rate > 0 && std::isfinite(rate), m, "irodori-tts.duration.max_log_rate is not finite and above 0");
+     }
+     const int caption_dim = m.size(p + "caption.dim");
+-    const bool caption = m.boolean(p + "caption_condition");
++    const bool caption = m.boolean(p + "caption_condition"), style = m.boolean(p + "style_condition");
+     bool own_backbone = false;
++    if (caption || style) {
++        own_backbone = m.one_of(p + "caption.backbone", {"text", "own"}) == "own";
++        require(!own_backbone || !gemma, m, "irodori-tts.caption.backbone is own, which is ModernBERT-ja's, and the text's backbone is T5Gemma 2");
++    }
+     if (caption) {
+         m.size(p + "caption.max_tokens");
+-        own_backbone = m.one_of(p + "caption.backbone", {"text", "own"}) == "own";
+-        require(!own_backbone || !gemma, m, "irodori-tts.caption.backbone is own, which is ModernBERT-ja's, and the text's backbone is T5Gemma 2");
+         m.str(p + "caption.prefix");
+     }
+-    const bool style = m.boolean(p + "style_condition");
+     if (style) {
+-        require(caption, m, "irodori-tts.style_condition is true without the caption condition, whose backbone the style shares");
+         m.size(p + "style.max_tokens");
+         m.str(p + "style.prefix");
+     }
+@@ -200,8 +234,12 @@
+         require(most <= clip && room < clip, m,
+                 "irodori-tts.prefix.max_frames is past prefix.clip_frames, or prefix.min_frames leaves no room for a target in it");
+     }
+-    m.size(p + "sampler.default_steps");
+-    if (!meanflow) {
++    const int steps = m.size(p + "sampler.default_steps");
++    if (pdd) {
++        require(m.size(p + "sampler.pdd_intervals") % steps == 0, m,
++                "irodori-tts.sampler.pdd_intervals does not split into irodori-tts.sampler.default_steps blocks of equal intervals");
++    }
++    if (rf) {
+         for (const char * key : {"cfg_text", "cfg_speaker", "cfg_min_t", "cfg_max_t", "speaker_kv_min_t"}) m.f32(p + "sampler." + key);
+         m.boolean(p + "sampler.joint_guidance");
+         if (caption) {
+@@ -256,29 +294,31 @@
+     const std::vector<int32_t> encoder_rates = strides(m, p + "codec.encoder_rates", hop);
+     const std::vector<int32_t> decoder_rates = strides(m, p + "codec.decoder_rates", hop);
+     require(m.str(p + "codec.sha256").size() == 64, m, "irodori-tts.codec.sha256 is not a SHA-256 in hexadecimal");
++    const std::vector<std::string> distilled = m.str_array(p + "codec.distilled_decoders");
++    for (size_t i = 0; i < distilled.size(); i++) {
++        require(valid_decoder_name(distilled[i]) && std::count(distilled.begin(), distilled.end(), distilled[i]) == 1, m,
++                "irodori-tts.codec.distilled_decoders holds a name that is empty, the codec's own, repeated, or of other characters than "
++                "letters, digits and hyphens");
++    }
+ 
+     // The widths of the feed-forward layers of ModernBERT, its projectors, the speaker encoder and the DiT, of the
+-    // duration predictor, of the rank of the DiT's AdaLN, and of the codec's first convolution, its latent and its
++    // duration predictor, of the rank of the DiT's AdaLN, and of the codec's first convolution, its latent and each
+     // decoder have no key: each is the width of one tensor, which the others are checked against.
+     const int64_t text_ffn = m.width(gemma ? "text.blk.0.ffn_gate" : "text.blk.0.ffn_act", 1), projector = m.width("text.proj.res_up.weight", 1);
+     const int64_t prefix_ffn = prefix ? m.width("prefix.blk.0.ffn_gate", 1) : 0;
+     const int64_t speaker_ffn = m.width("speaker.blk.0.ffn_gate", 1), duration = m.width("duration.in_proj.weight", 1);
+     const int64_t dit_ffn = m.width("dit.blk.0.ffn_gate", 1), rank = m.width("dit.blk.0.attn_ada.shift.down", 1);
+     const int64_t first = m.width("codec.enc.conv_in.weight", 1), codec_latent = m.width("codec.enc.conv_out.weight", 1);
+-    const int64_t decoder = m.width("codec.dec.conv_in.weight", 1);
+-    std::vector<int64_t> encoder_channels = {first}, decoder_channels = {decoder};
++    std::vector<int64_t> encoder_channels = {first};
+     for (int32_t r : encoder_rates) {
+         require(encoder_channels.back() <= INT_MAX / r, m,
+                 "codec.enc.conv_in.weight has " + std::to_string(first) + " outputs, which the encoder's blocks widen past any tensor's");
+         encoder_channels.push_back(2 * encoder_channels.back());
+     }
+-    for (size_t b = 0; b < decoder_rates.size(); b++) {
+-        require(decoder_channels.back() % 2 == 0, m,
+-                "codec.dec.conv_in.weight has " + std::to_string(decoder) + " outputs, which the decoder's blocks cannot each halve");
+-        decoder_channels.push_back(decoder_channels.back() / 2);
+-    }
+ 
+     const int64_t th = text_hidden, td = text_dim, cd = caption_dim, sd = speaker_dim, xd = dit_dim, ld = latent;
++    // PDD's output holds a velocity for each step, one after another.
++    const int64_t out_heads = pdd ? steps : 1;
+     std::vector<TensorSpec> t = {{"duration.in_proj.weight", {td, duration}, kMatrix},
+                                  {"duration.in_proj.bias", {duration}, kF32},
+                                  {"duration.out_norm", {duration}, kF32},
+@@ -287,8 +327,8 @@
+                                  {"dit.in_proj.weight", {ld, xd}, kF32},
+                                  {"dit.in_proj.bias", {xd}, kF32},
+                                  {"dit.out_norm", {xd}, kF32},
+-                                 {"dit.out_proj.weight", {xd, ld}, kMatrix},
+-                                 {"dit.out_proj.bias", {ld}, kF32}};
++                                 {"dit.out_proj.weight", {xd, out_heads * ld}, kMatrix},
++                                 {"dit.out_proj.bias", {out_heads * ld}, kF32}};
+     add_projector(t, "text.", th, projector, td);
+     if (caption) add_projector(t, "caption.", th, m.width("caption.proj.res_up.weight", 1), cd);
+     if (style) add_projector(t, "style.", th, m.width("style.proj.res_up.weight", 1), cd);
+@@ -364,7 +404,7 @@
+         }
+     }
+ 
+-    const int64_t e = encoder_channels.back(), out = decoder_channels.back();
++    const int64_t e = encoder_channels.back();
+     add_block(t, "codec.",
+               {{"enc.conv_in.weight", {1, first, kConvWidth}, kF32},
+                {"enc.conv_in.bias", {first}, kF32},
+@@ -373,15 +413,7 @@
+                {"enc.conv_out.weight", {e, codec_latent, kEncoderOutWidth}, kF32},
+                {"enc.conv_out.bias", {codec_latent}, kF32},
+                {"bottleneck.mean.weight", {codec_latent, ld}, kF32},
+-               {"bottleneck.mean.bias", {ld}, kF32},
+-               {"dec.in_proj.weight", {ld, codec_latent, 1}, kF32},
+-               {"dec.in_proj.bias", {codec_latent}, kF32},
+-               {"dec.conv_in.weight", {codec_latent, decoder, kConvWidth}, kF32},
+-               {"dec.conv_in.bias", {decoder}, kF32},
+-               {"dec.out_snake.alpha", {out}, kF32},
+-               {"dec.out_snake.inv_alpha", {out}, kF32},
+-               {"dec.conv_out.weight", {out, 1, kConvWidth}, kF32},
+-               {"dec.conv_out.bias", {1}, kF32}});
++               {"bottleneck.mean.bias", {ld}, kF32}});
+     for (size_t b = 0; b < encoder_rates.size(); b++) {
+         // A block's strided convolution is stored as its two halves, [s * in, out] each.
+         const int64_t c = encoder_channels[b], s = encoder_rates[b];
+@@ -394,16 +426,9 @@
+                    {"down.bias", {2 * c}, kF32}});
+         add_residual_units(t, prefix, c);
+     }
+-    for (size_t b = 0; b < decoder_rates.size(); b++) {
+-        const int64_t in = decoder_channels[b], o = decoder_channels[b + 1];
+-        const std::string prefix = "codec.dec.blk." + std::to_string(b) + ".";
+-        add_block(t, prefix,
+-                  {{"snake.alpha", {in}, kF32},
+-                   {"snake.inv_alpha", {in}, kF32},
+-                   {"up.weight", {in, o, 2 * (int64_t) decoder_rates[b]}, kF32},
+-                   {"up.bias", {o}, kF32}});
+-        add_residual_units(t, prefix, o);
+-    }
++    // The distilled decoders take the codec's latent and strides with their own widths.
++    add_decoder(t, m, decoder_prefix(""), ld, codec_latent, decoder_rates);
++    for (const std::string & name : distilled) add_decoder(t, m, decoder_prefix(name), ld, codec_latent, decoder_rates);
+     return t;
+ }
+ 
+@@ -420,6 +445,12 @@
+  * of a latent left out, v4's normalization of the text without tags, the caption's modulation of the duration
+  * predictor with its bias and null caption, no scopes or bracket units, a caption on the text's backbone without a
+  * prefix, no style or preceding audio, and RF's guidance with the joint mode and one range for every condition.
++ *
++ * Layout 5 lets the style caption stand without the voice caption, which a layout 4 file holds whenever it holds the
++ * style, so a layout 4 file is read as it is.
++ *
++ * Layout 6 adds PDD's flow with the intervals of its grid, which no file of an earlier layout has, and distilled decoders
++ * beside the codec's own, which a file of an earlier layout holds none of.
+  */
+ void upgrade(ModelFile & m) {
+     const std::string p = "irodori-tts.";
+@@ -431,6 +462,7 @@
+     }
+     m.upgrade_str(p + "text.backbone", "modernbert");
+     m.upgrade_str(p + "tokenizer.model", "unigram");
++    if (m.layout_version() < 6) m.upgrade_str_array(p + "codec.distilled_decoders", {});
+     if (m.layout_version() < 4) {
+         m.upgrade_bool(p + "pad_last_patch", false);
+         m.upgrade_str(p + "text.normalizer", "v4");
+@@ -466,7 +498,7 @@
+ 
+ }  // namespace
+ 
+-const Layout model_layout = {"irodori-tts", 4,
++const Layout model_layout = {"irodori-tts", 6,
+                              "convert it again with reference/irodori-tts/convert.py, or reference/irodori-tts-v5/convert.py for v5, "
+                              "or download it again from its Hugging Face repository",
+                              model_tensors, upgrade};
+--- a/src/families/irodori-tts/sampler.cpp
++++ b/src/families/irodori-tts/sampler.cpp
+@@ -4,10 +4,11 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
++#include <random>
++#include <stdexcept>
++
+ #include <cstdlib>
+-#include <random>
+-
+-#include "ggml-cpu.h"  // local patch: ggml_profile_set_phase
++#include "ggml-cpu.h"
+ #include "error.h"
+ #include "python-round.h"
+ 
+@@ -37,7 +38,8 @@
+ 
+ Sampler::Sampler(const Dit & dit, const ModelFile & m, ggml_backend_t backend) : dit_(dit), backend_(backend) {
+     default_steps_ = (int) m.u32("irodori-tts.sampler.default_steps");
+-    if (!dit.meanflow()) {
++    if (dit.flow() == Flow::Pdd) intervals_ = (int) m.u32("irodori-tts.sampler.pdd_intervals");
++    if (dit.guided()) {
+         // The times as the official code writes them, which the runtime compares in double precision.
+         const std::string p = "irodori-tts.sampler.";
+         guidance_.text = m.f32(p + "cfg_text");
+@@ -69,6 +71,10 @@
+ }
+ 
+ Guidance Sampler::check(const Guidance & g, int steps, Present present) const {
++    if (fixed_steps() && steps != default_steps_) {
++        throw std::logic_error("a PDD model has a head for each of its " + std::to_string(default_steps_) + " steps and was asked for " +
++                               std::to_string(steps));
++    }
+     // v4's caption is a request's instructions; v5's is its voice caption, and its style the instructions.
+     const bool v5 = voice_caption_;
+     struct Idle {
+@@ -209,6 +215,16 @@
+         }
+         return linspace(1.0f, 0.0f, (int64_t) steps + 1);
+     }
++    if (fixed_steps()) {
++        // PDD's grid, cos(k pi / (2 intervals)) in double precision with its ends set to 1 and 0, rounded to float32, at
++        // the first time of each of the steps' blocks of intervals and the last.
++        constexpr double kPi = 3.141592653589793;
++        std::vector<float> t;
++        for (int k = 0; k <= intervals_; k += intervals_ / steps) {
++            t.push_back(k == 0 ? 1.0f : k == intervals_ ? 0.0f : (float) std::cos((double) k * kPi / (2.0 * intervals_)));
++        }
++        return t;
++    }
+     // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32: a coefficient of 0 leaves each time
+     // as it is. RF then starts just short of pure noise.
+     std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
+@@ -235,7 +251,7 @@
+ std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
+     std::vector<Branch> out(1);
+     if (scales) scales->clear();
+-    if (dit_.meanflow()) return out;
++    if (!dit_.guided()) return out;
+     enum class Condition { Text, Speaker, Caption, Style, Tag };
+     struct Guide {
+         Condition condition;
+@@ -310,7 +326,7 @@
+     std::vector<float> scales;
+     const std::vector<Branch> b = branches(step, t, g, c.untagged_tokens > 0, &scales);
+     Graph graph;
+-    ggml_tensor * result = dit_.build(graph, x, frames, t, t - t_next, c, b, speaker_scale(g, times, step));
++    ggml_tensor * result = dit_.build(graph, x, frames, {t, t - t_next, fixed_steps() ? step : 0}, c, b, speaker_scale(g, times, step));
+     graph.output(result);
+     struct ProfPhaseGuard {  // local patch: sampling phase + optional per-stage threads, exception-safe
+         int prev;
+--- a/src/families/irodori-tts/sampler.h
++++ b/src/families/irodori-tts/sampler.h
+@@ -59,7 +59,8 @@
+ /**
+  * The official samplers. A MeanFlow model takes `steps` equal steps from time 1 to 0, each told its interval. An RF
+  * model takes Euler steps from 0.999 to 0 on a schedule that Sway Sampling may bend and, while t is in the request's
+- * guidance range, adds the guidance against branches of the batch without a condition.
++ * guidance range, adds the guidance against branches of the batch without a condition. A PDD model takes Euler steps
++ * from 1 to 0 over equal blocks of a cosine grid, one step per head of its output, as the model card's sample_pdd().
+  */
+ class Sampler {
+ public:
+@@ -128,6 +129,8 @@
+     static bool tags_guided(const Guidance & g);
+ 
+     int default_steps() const { return default_steps_; }
++    /** Whether the model takes its default steps alone, as PDD, which has a head of its output for each. */
++    bool fixed_steps() const { return dit_.flow() == Flow::Pdd; }
+     /** Whether the model takes v4's joint guidance. */
+     bool joint() const { return joint_; }
+ 
+@@ -139,6 +142,8 @@
+     ggml_backend_t backend_;
+     ggml_gallocr_t allocr_ = nullptr;
+     int default_steps_;
++    /** The intervals of PDD's cosine grid, which its steps take in equal blocks. */
++    int intervals_ = 0;
+     bool joint_ = false;
+     /** Whether the caption is v5's voice caption, beside a style, rather than v4's caption of both. */
+     bool voice_caption_ = false;
+--- a/src/families/irodori-tts/synthesizer.cpp
++++ b/src/families/irodori-tts/synthesizer.cpp
+@@ -3,10 +3,11 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
++#include <numeric>
++#include <stdexcept>
++
+ #include <cstdlib>
+-#include <stdexcept>
+-
+-#include "ggml-cpu.h"  // local patch: ggml_profile_set_phase
++#include "ggml-cpu.h"
+ #include "error.h"
+ #include "layout.h"
+ #include "loudness.h"
+@@ -214,14 +215,15 @@
+ }  // namespace
+ 
+ Synthesizer::Checked Synthesizer::check(const Request & r, const Voice & voice) const {
+-    if (r.guidance && dit_.meanflow()) throw std::logic_error("a MeanFlow model takes no guidance, and the options of its file offer none");
++    if (r.guidance && !dit_.guided()) throw std::logic_error("a MeanFlow or PDD model takes no guidance, and the options of its file offer none");
++    if (r.decoder < 0 || r.decoder >= (int) codec_.decoders().size()) throw std::logic_error("a decoder the file does not hold");
+     Checked k;
+     k.reference = voice.speaker_tokens > 0;
+     if (!k.reference && !has_null_speaker()) throw std::logic_error("a voice without a reference reached a file without the null speaker");
+     // v4's caption is the request's instructions; v5's is its voice caption, and its style the instructions.
+     const bool v5 = has_style();
+     k.caption_option = v5 ? "voice_caption" : "instructions";
+-    k.caption = caption_text(r.caption, normalizer_, v5 ? model_->str("irodori-tts.caption.prefix") : "", k.caption_option);
++    k.caption = caption_text(r.caption, normalizer_, v5 && has_caption() ? model_->str("irodori-tts.caption.prefix") : "", k.caption_option);
+     if (!k.caption.empty() && !has_caption()) throw std::logic_error("a caption reached a file without the caption's encoder");
+     if (!k.caption.empty() && v5 && k.reference) {
+         throw Error(Fault::InvalidArgument, "a voice caption describes the voice of a request without a reference; give voice none or leave out voice_caption",
+@@ -241,7 +243,7 @@
+     k.steps = r.steps > 0 ? r.steps : sampler_.default_steps();
+     duration_.check(r.length, continuation);
+     // The tags' branch reads the text the model is conditioned on, a continuation's original text included.
+-    const bool tags = !dit_.meanflow() && model_->boolean("irodori-tts.text.tags") &&
++    const bool tags = dit_.guided() && model_->boolean("irodori-tts.text.tags") &&
+                       strip_tags(continuation ? join_texts(r.original_text, r.text, normalizer_) : normalize_text(r.text, normalizer_)).has_value();
+     k.guidance = sampler_.check(r.guidance ? *r.guidance : sampler_.guidance(), k.steps, {k.reference, !k.caption.empty(), !k.style.empty(), tags});
+     tail_.check(k.tail);
+@@ -260,12 +262,13 @@
+     if (normalized.empty()) throw Error(Fault::InvalidArgument, "the text is empty after normalization; give a text to speak", "text");
+     const int most = text_.max_tokens();
+     // A continuation's model reads the original text and the text joined.
+-    std::vector<int32_t> ids = tokens(normalized, most, "the text", "text");
+-    if (continuation) ids = tokens(join_texts(original, text, normalizer_), most, "the original text and the text together", "original_text");
++    const std::vector<int32_t> own = tokens(normalized, most, "the text", "text");
++    const std::vector<int32_t> ids =
++        continuation ? tokens(join_texts(original, text, normalizer_), most, "the original text and the text together", "original_text") : own;
+     c.text_tokens = (int) ids.size();
+     // The text without its tags, for the branch of the guidance that leaves them out.
+     std::vector<int32_t> untagged_ids;
+-    if (!dit_.meanflow() && model_->boolean("irodori-tts.text.tags") && Sampler::tags_guided(k.guidance)) {
++    if (dit_.guided() && model_->boolean("irodori-tts.text.tags") && Sampler::tags_guided(k.guidance)) {
+         const std::optional<std::string> untagged = strip_tags(continuation ? join_texts(original, text, normalizer_) : normalized);
+         if (untagged) untagged_ids = tokens(*untagged, most, "the text without its tags", "text");
+     }
+@@ -300,9 +303,13 @@
+             // model makes of it after the audio it follows: chained a sentence at a time, each sentence ran past its
+             // length and the last of a paragraph went unspoken (v5-Small, 6 paragraphs, 2 voices, 2 seeds on
+             // 2026-12-08). The frames the predictor gives the two texts joined, less those of the original text
+-            // alone, are its length within them, and lost no sentence.
++            // alone, are its length within them, and lost no sentence. The predictor gives a text fewer frames for each
++            // sentence the nearer its speech comes to the training clip, so that difference shrinks there: after
++            // 54.8 s of speech it gave two sentences 99 and 141 frames where each alone takes 123 and 187, and their
++            // ends were cut off (v5-Small-MF Q8_0, 2026-12-16). The longer of the two lengths is the continuation's.
+             const std::vector<int32_t> before = tokens(normalize_text(original, normalizer_), most, "the original text", "original_text");
+             run(before, text_.build(g, before));
++            run(own, text_.build(g, own));
+         }
+     }
+     g.compute(backend_, allocr_);
+@@ -321,7 +328,7 @@
+     }
+     if (!durations.empty()) {
+         p.predicted = duration_.predicted_sum(durations[0]);
+-        if (durations.size() > 1) p.predicted -= duration_.predicted_sum(durations[1]);
++        if (continuation) p.predicted = std::max(p.predicted - duration_.predicted_sum(durations[1]), duration_.predicted_sum(durations[2]));
+     }
+     return p;
+ }
+@@ -331,7 +338,7 @@
+     const bool continues = !r.history.empty();
+     const auto whole = [&] {
+         Prepared prepared = prepare(k, voice, r.original_text, r.text, !r.length.fixed());
+-        Piece p{{0, r.text.size()}, std::move(prepared.c), prepared.predicted, {}};
++        Piece p{{0, r.text.size()}, std::move(prepared.c), prepared.predicted, {}, continues ? 1u : 0u};
+         p.length = duration_.length(r.length, p.predicted, continues);
+         return std::vector<Piece>{std::move(p)};
+     };
+@@ -340,38 +347,69 @@
+     if (!has_prefix() || r.length.fixed() || !r.noise.empty()) return whole();
+     const std::vector<TextSpan> spans = sentences(r.text);
+     if (spans.size() <= 1) return whole();
+-    // The model reads at most its tokens of the original text and the text together, which the last piece reads.
++    // A request takes at most the tokens one pass reads of the original text and the text together, since every piece
++    // is planned before the first audio, in time that grows with the text.
+     tokens(continues ? join_texts(r.original_text, r.text, normalizer_) : normalize_text(r.text, normalizer_), text_.max_tokens(),
+            continues ? "the original text and the text together" : "the text", continues ? "original_text" : "text");
+-    const auto piece = [&](size_t first, size_t end) {
+-        const TextSpan span{spans[first].begin, spans[end - 1].end};
+-        const std::string before = r.original_text + r.text.substr(0, span.begin);
++    const int clip = (int) model_->u32("irodori-tts.prefix.clip_frames");
++    // The frames a piece speaks, where its length is within the bounds.
++    const auto frames = [&](const Piece & p) { return std::max<double>(duration_.shortest_frames(), duration_.scaled_frames(r.length, p.predicted)); };
++    std::vector<Piece> out;
++    // The frames of each part of the audio before the next piece: the request's own, then each piece's length, which
++    // bounds the audio the piece keeps.
++    std::vector<double> spoken;
++    if (continues) spoken.push_back((double) (r.history.size() / codec_.latent_dim()));
++    const auto last = [&](size_t parts) { return std::accumulate(spoken.end() - (std::ptrdiff_t) parts, spoken.end(), 0.0); };
++    // A piece continues the most recent parts whose audio fits the training clip whole with its own, and reads their text
++    // alone. Given the text of audio cut from the history, the model speaks some of it again in place of its own: a story
++    // of 14 sentences, 99.8 s, each later piece reading all the text before it, was heard with a CER of 49.29%, and of
++    // 17.35% reading the text of what it heard alone (v5-Small-MF Q8_0, eight seeds, 2026-12-16). The part just before
++    // the piece is heard however long, cut as the runtime cuts a history: the request's own audio before the first
++    // sentence, and a piece only where the sizes below meet a sentence longer than half the clip.
++    const auto piece = [&](TextSpan span, size_t heard) {
++        const bool own = continues && heard == spoken.size();
++        const size_t begin = own ? 0 : heard == 0 ? span.begin : out[out.size() - heard].span.begin;
++        const std::string before = (own ? r.original_text : std::string()) + r.text.substr(begin, span.begin - begin);
+         Prepared prepared = prepare(k, voice, before, r.text.substr(span.begin, span.end - span.begin), true);
+-        return Piece{span, std::move(prepared.c), prepared.predicted, {}};
++        return Piece{span, std::move(prepared.c), prepared.predicted, {}, heard};
+     };
+-    const auto frames = [&](const Piece & p) { return duration_.scaled_frames(r.length, p.predicted); };
++    // A piece is sized hearing the part before it alone. It then hears the most parts that fit the clip with the length
++    // it takes after them, which the predictor gives anew from their text.
++    const auto add = [&](Piece p) {
++        size_t heard = p.heard;
++        while (heard < spoken.size() && last(heard + 1) + frames(p) <= clip) heard++;
++        for (; heard > p.heard; heard--) {
++            Piece more = piece(p.span, heard);
++            if (last(heard) + frames(more) > clip) continue;
++            p = std::move(more);
++            break;
++        }
++        p.length = duration_.length(r.length, p.predicted, continues || !out.empty());
++        spoken.push_back(p.length.frames);
++        out.push_back(std::move(p));
++    };
++    const auto between = [&](size_t first, size_t end) { return TextSpan{spans[first].begin, spans[end - 1].end}; };
+     // The first sentence is spoken alone, so that its audio comes as soon as one sentence's; each later piece continues
+-    // the audio before it, all the rest at once where its length leaves the shortest history room in the training clip,
+-    // and otherwise in pieces of at most half the clip, each of which then keeps at least as much history.
+-    std::vector<Piece> out{piece(0, 1)};
+-    const double half = model_->u32("irodori-tts.prefix.clip_frames") / 2.0;
++    // the audio before it, all the rest at once where it fits the clip with the piece before it, and otherwise in pieces
++    // of at most half the clip, each of which then hears the piece before it whole.
++    add(piece(between(0, 1), spoken.size()));
++    const double half = clip / 2.0;
+     for (size_t next = 1; next < spans.size();) {
+-        Piece rest = piece(next, spans.size());
++        Piece rest = piece(between(next, spans.size()), 1);
+         size_t end = spans.size();
+-        if (frames(rest) > duration_.longest_frames(true)) {
++        if (frames(rest) > duration_.longest_frames(true) || last(1) + frames(rest) > clip) {
+             end = next + 1;
+-            rest = piece(next, end);
++            rest = piece(between(next, end), 1);
+             while (end < spans.size()) {
+-                Piece longer = piece(next, end + 1);
++                Piece longer = piece(between(next, end + 1), 1);
+                 if (frames(longer) > half) break;
+-                rest = longer;
++                rest = std::move(longer);
+                 end++;
+             }
+         }
+-        out.push_back(rest);
++        add(std::move(rest));
+         next = end;
+     }
+-    for (size_t i = 0; i < out.size(); i++) out[i].length = duration_.length(r.length, out[i].predicted, continues || i > 0);
+     return out;
+ }
+ 
+@@ -440,7 +478,7 @@
+         latent.insert(latent.end(), x.begin(), x.end());
+         int64_t skip = (int64_t) context * codec_.hop();
+         bool stopped = false;
+-        const WindowRule rule = window_rule(codec_.hop(), codec_.sample_rate(), codec_.decoder_margin());
++        const WindowRule rule = window_rule(codec_.hop(), codec_.sample_rate(), codec_.decoder_margin(r.decoder));
+         codec_.decode(latent, skip + samples, [&](const DecodeProgress & p) { return next_window(rule, p); }, [&](const float * s, size_t n) {
+             const size_t skipped = (size_t) std::min<int64_t>(skip, (int64_t) n);
+             skip -= (int64_t) skipped;
+@@ -449,7 +487,7 @@
+             st.samples += n - skipped;
+             stopped = !sink(s + skipped, n - skipped);
+             return !stopped;
+-        });
++        }, r.decoder);
+         if (stopped) return {};
+     }
+     st.frames += frames;
+@@ -465,11 +503,15 @@
+     st = Stats{};
+     const auto start = std::chrono::steady_clock::now();
+     const std::vector<Piece> pieces = plan(r, k, voice, st);
+-    std::vector<float> preceding = r.history;
++    // The latent of each part of the audio before the next piece: the request's own, then each piece's.
++    std::vector<std::vector<float>> spoken;
++    if (!r.history.empty()) spoken.push_back(r.history);
+     for (size_t i = 0; i < pieces.size(); i++) {
+-        const std::vector<float> x = pass(r, k, voice, pieces[i], preceding, i == 0, sink, st, start);
++        std::vector<float> preceding;
++        for (size_t j = spoken.size() - pieces[i].heard; j < spoken.size(); j++) preceding.insert(preceding.end(), spoken[j].begin(), spoken[j].end());
++        std::vector<float> x = pass(r, k, voice, pieces[i], preceding, i == 0, sink, st, start);
+         if (x.empty()) break;
+-        preceding.insert(preceding.end(), x.begin(), x.end());
++        spoken.push_back(std::move(x));
+     }
+     st.tokens = (int) tokenizer_.encode(normalize_text(r.text, normalizer_)).size();
+     return st.samples;
+--- a/src/families/irodori-tts/synthesizer.h
++++ b/src/families/irodori-tts/synthesizer.h
+@@ -72,13 +72,15 @@
+     std::string original_text;
+     std::vector<float> history;
+     uint64_t seed = 0;
+-    /** The sampler's steps; 0 takes the model's default (4 for MeanFlow, 40 for RF). */
++    /** The sampler's steps; 0 takes the model's default (4 for MeanFlow, 40 for RF, PDD's own steps, which it alone takes). */
+     int steps = 0;
+     LengthOptions length;
+     /** The RF sampler's guidance and schedule; none takes the model file's. A MeanFlow model takes none. */
+     std::optional<Guidance> guidance;
+     /** The cut at the tail; none takes the model file's settings. */
+     std::optional<TailCut> tail;
++    /** The decoder that turns the latent into audio, by its index in the codec's decoders(); 0 is the codec's own. */
++    int decoder = 0;
+     /** The sampler's draw of noise, row-major [frames, latent_dim], instead of one from the seed. */
+     std::vector<float> noise;
+     /** With `noise`, the draw that the guidance's speaker noise is made of, of the voice's speaker condition's size. */
+@@ -127,8 +129,10 @@
+     /**
+      * Speaks `r.text` in `voice`, passing the audio to `sink` window by window. Returns the samples. A v5 request of
+      * several sentences, with a predicted length and no noise given, speaks its first sentence alone and the rest as
+-     * continuations of the audio before them: all of it at once where it fits the training clip with the shortest
+-     * history, and otherwise in pieces of at most half the clip. A piece never ends inside an annotation.
++     * continuations of the audio before them: all of it at once where it fits the training clip with the first
++     * sentence's audio, and otherwise in pieces of at most half the clip. A piece continues the most recent pieces whose
++     * audio fits the clip whole with its own, at least the piece before it, and reads their text alone. A piece never
++     * ends inside an annotation.
+      */
+     size_t synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats = nullptr);
+ 
+@@ -140,11 +144,13 @@
+     /** The guidance and the cut at the tail of a request that asks for none of its own. */
+     const Guidance & default_guidance() const { return sampler_.guidance(); }
+     const TailCut & default_tail() const { return tail_; }
++    /** Whether a request takes the model's default steps alone, as a PDD model's does. */
++    bool fixed_steps() const { return sampler_.fixed_steps(); }
+     /** Whether the file holds the null speaker, which a voice without a reference speaks with. */
+     bool has_null_speaker() const { return model_->boolean("irodori-tts.duration.null_speaker"); }
+     /** Whether the file holds the caption's encoder, which a request with a caption needs. */
+     bool has_caption() const { return model_->boolean("irodori-tts.caption_condition"); }
+-    /** Whether the file holds v5's style caption beside a voice caption. */
++    /** Whether the file holds v5's style caption, which v5-Small holds beside a voice caption and v5-Small-MF alone. */
+     bool has_style() const { return model_->boolean("irodori-tts.style_condition"); }
+     /** Whether the file holds the prefix encoder, which a continuation needs. */
+     bool has_prefix() const { return model_->boolean("irodori-tts.prefix_condition"); }
+@@ -174,13 +180,15 @@
+     };
+     /**
+      * A piece of a request's text, spoken in one pass, with its conditions, encoded once for its length and its
+-     * sampling, its predicted frames and its length.
++     * sampling, its predicted frames, its length, and how many parts of the audio before it it continues, the most
++     * recent: the request's own audio and each piece's.
+      */
+     struct Piece {
+         TextSpan span;
+         Conditions c;
+         float predicted = 0;
+         Length length;
++        size_t heard = 0;
+     };
+ 
+     Checked check(const Request & r, const Voice & voice) const;
+@@ -189,8 +197,8 @@
+     /** The pieces a request speaks, each with its length, before any audio, so that a length refused stops it at once. */
+     std::vector<Piece> plan(const Request & r, const Checked & k, const Voice & voice, Stats & st);
+     /**
+-     * Speaks `piece` after the latent `preceding` of the audio before it, empty for a first pass, passing its audio to
+-     * `sink`. Returns the latent of the audio kept, or nothing once the request stops.
++     * Speaks `piece` after the latent `preceding` of the audio it continues, empty for a first pass, passing its audio
++     * to `sink`. Returns the latent of the audio kept, or nothing once the request stops.
+      */
+     std::vector<float> pass(const Request & r, const Checked & k, const Voice & voice, const Piece & piece, const std::vector<float> & preceding,
+                             bool first, const AudioSink & sink, Stats & st, std::chrono::steady_clock::time_point start);

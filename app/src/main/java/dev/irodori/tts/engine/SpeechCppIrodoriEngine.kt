@@ -301,6 +301,7 @@ class SpeechCppIrodoriEngine(
 
     @Volatile
     private var handle: Long = 0L
+    private var loadedMode = 0
 
     /** Breakdown of the most recent synthesis; read by BenchmarkRunner and the result notes. */
     @Volatile
@@ -371,7 +372,7 @@ class SpeechCppIrodoriEngine(
         }
         require(request.text.isNotBlank()) { "テキストを入力してください" }
         val totalStart = System.nanoTime()
-        val wasLoaded = handle != 0L
+        val wasLoaded = handle != 0L && loadedMode == SuperDecoder.mode(context)
         val loadStart = System.nanoTime()
         // ensureLoaded returns with a caller reference held (nativeAcquire);
         // released in the finally below.
@@ -669,6 +670,8 @@ class SpeechCppIrodoriEngine(
      */
     private suspend fun ensureLoaded(onProgress: (Float, String) -> Unit): Long {
         currentCoroutineContext().ensureActive()
+        val mode = SuperDecoder.mode(context)
+        if (synchronized(this) { handle != 0L && loadedMode != mode }) close()
         synchronized(this) {
             handle.takeIf { it != 0L && SpeechCppNative.nativeAcquire(it) }
         }?.let { return it }
@@ -697,7 +700,7 @@ class SpeechCppIrodoriEngine(
                 onProgress(0.01f, "speech.cpp: モデルを読み込んでいます")
                 // Both callers already run on IO. A withContext return here could
                 // discard the newly allocated handle on prompt cancellation.
-                val loaded = SpeechCppNative.nativeLoadModel(model.absolutePath, engineLoadThreads(benchLoadThreads))
+                val loaded = SpeechCppNative.nativeLoadModel(model.absolutePath, engineLoadThreads(benchLoadThreads), mode)
                 if (loaded == 0L) {
                     error(SpeechCppNative.errorMessage(
                         "GGUFモデルを読み込めませんでした (${SpeechCppNative.statusName(SpeechCppNative.nativeLastStatus())})",
@@ -713,7 +716,8 @@ class SpeechCppIrodoriEngine(
                         if (loadEpoch == epochAtLoadStart && handle == 0L) {
                             check(SpeechCppNative.nativeAcquire(loaded)) { "モデルの参照を取得できませんでした" }
                             handle = loaded
-                            modelInfo = infoText
+                            loadedMode = mode
+                            modelInfo = infoText + (SuperDecoder.modes[mode]?.let { " IrodoriDecoder=$it" } ?: "")
                             capabilities = caps
                             sampleRateCache = rate
                             installed = true

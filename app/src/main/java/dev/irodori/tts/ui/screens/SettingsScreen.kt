@@ -71,6 +71,7 @@ import dev.irodori.tts.core.ModelPackDefaults
 import dev.irodori.tts.core.PackState
 import dev.irodori.tts.core.ThemeMode
 import dev.irodori.tts.engine.SpeechCppNative
+import dev.irodori.tts.engine.SuperDecoder
 import dev.irodori.tts.engine.ZonosNative
 import dev.irodori.tts.ui.components.BottomBarScrollEffect
 import dev.irodori.tts.ui.components.GlassButton
@@ -188,6 +189,20 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item { SectionLabel("音声生成") }
+            if (SuperDecoder.supported) item {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var selected by remember { mutableStateOf(SuperDecoder.mode(context)) }
+                Column {
+                    Text("Super Performance · Irodori デコーダー")
+                    Text("次の生成から適用。w768 は内蔵モデルが必要です。Q8 は追加量子化で音質が変わる場合があります。")
+                    SuperDecoder.modes.forEach { (mode, label) ->
+                        androidx.compose.material3.TextButton(onClick = {
+                            SuperDecoder.select(context, mode)
+                            selected = mode
+                        }) { Text(if (mode == selected) "$label（選択中）" else label) }
+                    }
+                }
+            }
             item {
                 SettingsAccordionSection(
                     icon = Icons.Rounded.FolderOpen,

@@ -648,7 +648,8 @@ object ModelPackDefaults {
     )
 
     fun knownFor(fileName: String): KnownGguf? =
-        KNOWN_GGUFS.firstOrNull { it.fileName.equals(fileName.trim(), ignoreCase = true) }
+        if (fileName.trim().equals(PDD_FILE, ignoreCase = true)) KnownGguf(PDD_FILE, 1_759_757_216L, PDD_HASH)
+        else KNOWN_GGUFS.firstOrNull { it.fileName.equals(fileName.trim(), ignoreCase = true) }
 
     /** A directly downloadable GGUF offered on the supported-models screen. */
     data class DownloadableModel(
@@ -672,6 +673,9 @@ object ModelPackDefaults {
      * (no user selection): sizes/SHA-256 are the published file metadata and
      * downloads are verified against them before install.
      */
+    private const val PDD_FILE = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
+    private const val PDD_HASH = "33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d"
+
     val DOWNLOADABLE_MODELS: List<DownloadableModel> = listOf(
         DownloadableModel(
             "Irodori-TTS-1.3B-v5-Q8_0.gguf", "Irodori-TTS v5-Small",
@@ -697,5 +701,11 @@ object ModelPackDefaults {
                 452_325_440L,
             ),
         ),
-    )
+    ) + if (dev.irodori.tts.engine.SuperDecoder.supported) listOf(
+        DownloadableModel(
+            PDD_FILE, "Irodori v5 PDD 4step · w768対応",
+            "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/main/$PDD_FILE",
+            PDD_HASH, 1_759_757_216L, "Super Performance 専用。設定でデコーダーを選択できます。",
+        ),
+    ) else emptyList()
 }

@@ -18,7 +18,7 @@ object SpeechCppNative {
     val loadFailure: String?
         get() = libraryError?.message ?: libraryError?.javaClass?.simpleName
 
-    external fun nativeLoadModel(path: String, threads: Int): Long
+    external fun nativeLoadModel(path: String, threads: Int, mode: Int): Long
 
     external fun nativeUnloadModel(handle: Long)
 

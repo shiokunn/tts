@@ -37,9 +37,9 @@ object BenchmarkRunner {
     private fun cpuMs(): Long = runCatching { Process.getElapsedCpuTime() }.getOrDefault(0L)
 
     /** Process RSS in KiB from /proc/self/status (-1 when unavailable). */
-    private fun rssKiB(): Long = runCatching {
+    private fun rssKiB(field: String = "VmRSS"): Long = runCatching {
         java.io.File("/proc/self/status").useLines { lines ->
-            lines.firstOrNull { it.startsWith("VmRSS:") }
+            lines.firstOrNull { it.startsWith("$field:") }
                 ?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull() ?: -1L
         }
     }.getOrDefault(-1L)
@@ -277,7 +277,8 @@ object BenchmarkRunner {
                         "load≈${loadMs}ms synthStart≈${synthStartMs}ms synth≈${synthMs}ms " +
                         "audio=${result.durationMs}ms rtf≈${"%.2f".format(rtf)} " +
                         "cpuCores=${"%.1f".format(cpuCores)} steps=${params.steps} " +
-                        "rss=${rssAfter}KiB batt=${battAfter}C"
+                        "rss=${rssAfter}KiB processPeak=${rssKiB("VmHWM")}KiB batt=${battAfter}C " +
+                        "edition=${dev.irodori.tts.BuildConfig.FLAVOR}"
                     if (recorder != null && observationId != null) {
                         runCatching {
                             recorder.recordBenchmarkSample(

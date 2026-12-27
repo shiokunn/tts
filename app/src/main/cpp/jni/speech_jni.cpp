@@ -1,4 +1,7 @@
 #include <jni.h>
+#ifdef IRODORI_SUPER
+extern "C" void irodori_load_mode(int mode);
+#endif
 #include <android/log.h>
 
 #include <speech.h>
@@ -287,7 +290,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobject, jstring path, jint threads) {
+Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobject, jstring path, jint threads, jint mode) {
     try {
     clear_error();
     if (!path) {
@@ -313,7 +316,15 @@ Java_dev_irodori_tts_engine_SpeechCppNative_nativeLoadModel(JNIEnv * env, jobjec
     }
 
     speech_model * model = nullptr;
+#ifdef IRODORI_SUPER
+    irodori_load_mode(mode);
+#else
+    (void) mode;
+#endif
     status = speech_model_load(model_path.c_str(), params, &model);
+#ifdef IRODORI_SUPER
+    irodori_load_mode(0);
+#endif
     std::unique_ptr<speech_model, decltype(&speech_model_free)> pending(model, speech_model_free);
     if (status != SPEECH_OK || !model) {
         capture_status(status, "speech_model_load");

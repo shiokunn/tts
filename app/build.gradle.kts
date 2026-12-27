@@ -87,6 +87,10 @@ android {
         create("standard") {
             dimension = "edition"
         }
+        create("superPerformance") {
+            dimension = "edition"
+            externalNativeBuild.cmake.arguments += "-DIRODORI_SUPER=ON"
+        }
         create("performance") {
             dimension = "edition"
             externalNativeBuild {

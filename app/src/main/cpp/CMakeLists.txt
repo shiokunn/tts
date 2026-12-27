@@ -125,7 +125,28 @@ iroodori_apply_patch(ggml-profile.patch
     "b4c389488cf53c090e44e858cbdc2922ddecb96d7b6129a7c9593743d17ab302"
     ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/ggml
     "2e0321200c448d94b3528ff69e432125967a8430")
-add_subdirectory(speech.cpp EXCLUDE_FROM_ALL)
+if(IRODORI_SUPER)
+    # Keep the layout-6 backport isolated from other variants and their ABI builds.
+    set(sp_root ${CMAKE_CURRENT_BINARY_DIR}/super-source)
+    set(sp_patch ${CMAKE_CURRENT_SOURCE_DIR}/patches/super.patch)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${sp_patch})
+    file(SHA256 ${sp_patch} sp_hash)
+    if(NOT sp_hash STREQUAL "d2772049232f0d719604b9120dadb621d3d870337f50b86c9853d17f300008a3")
+        message(FATAL_ERROR "Unexpected Super patch hash")
+    endif()
+    file(REMOVE_RECURSE ${sp_root}/src)
+    file(COPY speech.cpp/src speech.cpp/CMakeLists.txt speech.cpp/VERSION DESTINATION ${sp_root})
+    foreach(dir IN ITEMS ggml include tools checks vendor wasm)
+        file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/speech.cpp/${dir} ${sp_root}/${dir} SYMBOLIC)
+    endforeach()
+    find_program(SP_PATCH_TOOL patch REQUIRED)
+    execute_process(COMMAND ${SP_PATCH_TOOL} -p1 --batch --fuzz=0 -i ${sp_patch}
+        WORKING_DIRECTORY ${sp_root} COMMAND_ERROR_IS_FATAL ANY)
+    add_subdirectory(${sp_root} speech.cpp EXCLUDE_FROM_ALL)
+    add_compile_definitions(IRODORI_SUPER=1)
+else()
+    add_subdirectory(speech.cpp EXCLUDE_FROM_ALL)
+endif()
 
 add_library(irodori_speech SHARED
     jni/speech_jni.cpp
