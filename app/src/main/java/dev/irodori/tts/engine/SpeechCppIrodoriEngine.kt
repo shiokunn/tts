@@ -396,6 +396,7 @@ class SpeechCppIrodoriEngine(
         val codec = when {
             actual?.infoKnown != true -> "未計測"
             !isIrodori -> "対象外"
+            actual.decoderMode == null -> "標準"
             actual.decoderMode == 0 -> "標準 F32"
             else -> SuperDecoder.modes[actual.decoderMode] ?: "未計測"
         }
@@ -745,7 +746,7 @@ class SpeechCppIrodoriEngine(
                     currentCoroutineContext().ensureActive()
                     val infoText = SpeechCppNative.nativeModelInfo(loaded)
                     val caps = parseModelCapabilities(infoText)
-                    if (target and 6 != 0) check(caps?.decoderMode == target) {
+                    if (target != 0) check(caps?.decoderMode == target) {
                         "選択したデコーダーと量子化を適用できません。設定でモデルを確認してください。"
                     }
                     val rate = SpeechCppNative.nativeSampleRate(loaded)
