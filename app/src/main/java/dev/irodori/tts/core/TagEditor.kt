@@ -119,9 +119,33 @@ data class TagEditState(
         doc.copy(body = text, placements = if (replace) emptyList() else TagRebase.rebase(doc.body, text, doc.placements))
     }
 
-    fun importBody(result: TagImportResult): TagEditState =
-        commit { it.copy(body = result.body, placements = result.placements) }
-            .copy(nextId = maxOf(nextId, (result.placements.maxOfOrNull { it.id } ?: 0L) + 1))
+    /**
+     * Applies syntax extracted from the prose. With [mergeExisting], placements already
+     * anchored in the editor are rebased onto the cleaned prose instead of discarded.
+     */
+    fun importBody(result: TagImportResult, mergeExisting: Boolean = false): TagEditState {
+        var assigned = maxOf(nextId, (placements.maxOfOrNull { it.id } ?: 0L) + 1)
+        val merged = commit { doc ->
+            val existing = if (mergeExisting) {
+                TagRebase.rebase(doc.body, result.body, doc.placements)
+            } else {
+                emptyList()
+            }
+            val existingScopes = existing.filter { it.kind == PlacementKind.SCOPE }
+            val imported = result.placements.map { placement ->
+                val id = assigned++
+                val conflicts = placement.kind == PlacementKind.SCOPE && existingScopes.any { scope ->
+                    scope.start < placement.end && placement.start < scope.end
+                }
+                placement.copy(
+                    id = id,
+                    status = if (conflicts) PlacementStatus.NEEDS_REVIEW else PlacementStatus.ACTIVE,
+                )
+            }
+            doc.copy(body = result.body, placements = existing + imported)
+        }
+        return merged.copy(nextId = maxOf(merged.nextId, assigned))
+    }
 
     fun addInline(payload: String, offset: Int): TagEditState {
         val normalized = TagSyntax.normalizeInlinePayload(payload) ?: return this

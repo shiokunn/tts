@@ -152,7 +152,22 @@ class TagEditorTest {
         assertTrue(old.editBody("前後").placements.isEmpty())
         assertTrue(old.editBody("前あいう後", replace = true).placements.isEmpty())
         assertEquals("追加前<soft>あ[pause]いう</soft>後", old.editBody("追加前あいう後").document.composeBody())
-        assertEquals("前な後", old.editBody("前な後").document.composeBody())
+        val review = old.editBody("前な後")
+        assertEquals("前な後", review.document.composeBody())
+        assertTrue(review.placements.any { it.status == PlacementStatus.NEEDS_REVIEW })
+    }
+
+    @Test
+    fun importingNewSyntaxMergesWithExistingPlacements() {
+        val state = TagEditState(body = "前あいう後").addInline("pause", 2)
+        val imported = TagImport.extract("前あいう後[soft]")
+        val merged = state.importBody(imported, mergeExisting = true)
+        assertEquals(listOf("pause", "soft"), merged.placements.map { it.payload })
+        assertEquals(listOf(1L, 2L), merged.placements.map { it.id })
+        assertEquals(2, merged.placements.first { it.payload == "pause" }.start)
+        assertEquals(5, merged.placements.first { it.payload == "soft" }.start)
+        assertEquals("前あ[pause]いう後[soft]", merged.document.composeBody())
+        assertEquals(state.document, merged.undo().document)
     }
 
     @Test

@@ -245,6 +245,8 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
                 canUndo = tagState.canUndo,
                 canRedo = tagState.canRedo,
                 tagsSkipped = false,
+                legacyUnsupportedTags = it.legacyUnsupportedTags &&
+                    (newBody.contains('[') || newBody.contains('<')),
             )
         }
         persistDraft()
@@ -271,13 +273,14 @@ class GenerationViewModel(app: Application) : AndroidViewModel(app) {
      * re-extracted. STEP3 can be reached directly via "タグを使わず進む".
      */
     private fun prepareTagEditor() {
-        if (tagState.placements.isEmpty() && tagState.body.any { it == '[' || it == '<' }) {
+        if (tagState.body.any { it == '[' || it == '<' }) {
             val result = TagImport.extract(tagState.body)
-            if (result.placements.isNotEmpty() || result.body != tagState.body) {
-                tagState = tagState.importBody(result)
+            val changed = result.placements.isNotEmpty() || result.body != tagState.body
+            if (changed) tagState = tagState.importBody(result, mergeExisting = true)
+            if (changed || _ui.value.legacyUnsupportedTags != result.hasLegacyUnsupportedTags) {
                 _ui.update { current ->
                     current.copy(
-                        text = TextFieldValue(result.body, TextRange(result.body.length)),
+                        text = TextFieldValue(tagState.body, TextRange(tagState.body.length)),
                         globalTags = tagState.globalTags,
                         placements = tagState.placements,
                         legacyUnsupportedTags = result.hasLegacyUnsupportedTags,
